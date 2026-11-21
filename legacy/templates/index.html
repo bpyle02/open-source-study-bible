@@ -133,6 +133,8 @@
     }
     .source-section:not([open]) > .comm-header::before { content: "▸"; }
     .comm-header h2 { margin: 0; font-size: 20px; }
+    .comm-header-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+    .create-content-btn { padding: 5px 9px; font-size: 13px; }
     .markup-toolbar {
       display: flex;
       align-items: center;
@@ -170,8 +172,10 @@
       padding: 12px 15px;
       background: var(--bg);
       font-weight: 650;
-      cursor: pointer;
     }
+    .comm-card-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+    .comm-card-actions button { padding: 3px 7px; font-size: 12px; }
+    .comm-card-actions .card-toggle { min-width: 30px; }
     .comm-card-body { padding: 15px; line-height: 1.6; }
     .comm-metadata { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
     .comm-card.minimized .comm-card-body { display: none; }
@@ -283,6 +287,49 @@
     }
     .cross-reference-link:hover { border-color: transparent; }
     .cross-reference-attribution { margin: 8px 0 0; color: var(--muted); font-size: 12px; }
+    .content-editor {
+      margin: 0 0 12px;
+      padding: 15px;
+      border: 1px solid var(--primary);
+      border-radius: 6px;
+      background: var(--panel);
+    }
+    .editor-host:not(:empty) {
+      position: sticky;
+      z-index: 1;
+      top: 0;
+      max-height: 65vh;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      padding-top: 2px;
+      background: var(--bg);
+    }
+    .content-editor h3 { margin: 0 0 12px; color: var(--primary); font-size: 17px; }
+    .content-editor-form { display: grid; gap: 10px; }
+    .content-editor-form label { display: grid; gap: 5px; font-weight: 600; }
+    .content-editor-form input, .content-editor-form textarea {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+      background: var(--bg);
+      font: inherit;
+    }
+    .content-editor-form textarea { resize: vertical; }
+    .markdown-preview {
+      max-height: 50vh;
+      overflow: auto;
+      padding: 12px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: var(--bg);
+    }
+    .markdown-preview[hidden] { display: none; }
+    .reference-help { margin: -6px 0 0; color: var(--muted); font-size: 13px; }
+    .content-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+    .content-form-error { margin: 0; color: #c0392b; }
+    .content-save-success { margin: 0 0 12px; color: var(--primary); font-weight: 600; }
     @media (max-width: 760px) {
       body { height: auto; min-height: 100vh; overflow: auto; }
       main { flex-direction: column; overflow: visible; }
@@ -352,15 +399,25 @@
       <details class="source-section" id="commentariesSection" open>
         <summary class="comm-header">
           <h2>Commentaries</h2>
-          <small id="loadedFilesCount"></small>
+          <div class="comm-header-actions">
+            <small id="loadedFilesCount"></small>
+            <button type="button" class="create-content-btn"
+              data-create-content="commentary">Create commentary</button>
+          </div>
         </summary>
+        <div id="commentaryEditor" class="editor-host"></div>
         <div id="commentaryCards"></div>
       </details>
       <details class="source-section" id="sermonsSection" open>
         <summary class="comm-header">
           <h2>Sermons</h2>
-          <small id="loadedSermonsCount"></small>
+          <div class="comm-header-actions">
+            <small id="loadedSermonsCount"></small>
+            <button type="button" class="create-content-btn"
+              data-create-content="sermon">Create sermon</button>
+          </div>
         </summary>
+        <div id="sermonEditor" class="editor-host"></div>
         <div id="sermonCards"></div>
       </details>
     </section>
@@ -372,7 +429,6 @@
     </div>
     <div id="fnContent"></div>
   </aside>
-
   <script>
     const bookSelect = document.getElementById('bookSelect');
     const chapterSelect = document.getElementById('chapterSelect');
@@ -892,6 +948,64 @@
       }
     }
 
+    function addUserContentActions(actions, type, archiveId, title, body) {
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.textContent = 'Edit';
+      edit.setAttribute('aria-label', `Edit ${title}`);
+      edit.addEventListener('click', event => {
+        event.stopPropagation();
+        editUserContent(type, archiveId);
+      });
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Delete';
+      remove.setAttribute('aria-label', `Delete ${title}`);
+      remove.addEventListener('click', async event => {
+        event.stopPropagation();
+        if (!window.confirm(`Delete "${title}"? This cannot be undone.`)) return;
+        remove.disabled = true;
+        try {
+          const endpoint = type === 'sermon'
+            ? `/api/user-sermons/${encodeURIComponent(archiveId)}`
+            : `/api/user-commentaries/${encodeURIComponent(archiveId)}`;
+          const response = await fetch(endpoint, { method: 'DELETE' });
+          if (!response.ok) {
+            const message = await response.text();
+            throw new Error(message || `Request failed (${response.status})`);
+          }
+          await refreshCurrentSources();
+        } catch (error) {
+          const message = document.createElement('p');
+          message.className = 'error-msg';
+          message.textContent = `Unable to delete: ${error.message}`;
+          body.prepend(message);
+          remove.disabled = false;
+          console.error('Unable to delete user content.', error);
+        }
+      });
+      actions.append(edit, remove);
+    }
+
+    async function editUserContent(type, archiveId) {
+      const endpoint = type === 'sermon'
+        ? `/api/user-sermons/${encodeURIComponent(archiveId)}`
+        : `/api/user-commentaries/${encodeURIComponent(archiveId)}`;
+      try {
+        const record = await fetchJson(endpoint);
+        openContentEditor(type, archiveId, record);
+      } catch (error) {
+        const editor = document.getElementById(
+          type === 'sermon' ? 'sermonEditor' : 'commentaryEditor'
+        );
+        const message = document.createElement('p');
+        message.className = 'error-msg';
+        message.textContent = `Unable to open for editing: ${error.message}`;
+        editor.replaceChildren(message);
+        console.error('Unable to load user content for editing.', error);
+      }
+    }
+
     function renderCommentaries() {
       commentaryCards.replaceChildren();
       if (!commentaries.length) {
@@ -906,29 +1020,45 @@
         card.className = `comm-card${minimized[commentary.id] ? ' minimized' : ''}`;
         const header = document.createElement('div');
         header.className = 'comm-card-header';
-        header.setAttribute('role', 'button');
-        header.tabIndex = 0;
+        const body = document.createElement('div');
+        body.className = 'comm-card-body';
         const title = document.createElement('span');
-        const entries = (commentary.entries || []).filter(entry =>
-          !selectedVerses.size || selectedVerses.has(entry.verse)
-        );
+        const entries = (commentary.entries || []).filter(entry => {
+          const verses = entry.verses
+            || (entry.verse === null ? [] : [entry.verse]);
+          return !selectedVerses.size || !verses.length
+            || verses.some(verse => selectedVerses.has(verse));
+        });
         title.textContent = `${commentary.title} (${entries.length} note${entries.length === 1 ? '' : 's'})`;
-        const toggle = document.createElement('span');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'card-toggle';
         toggle.textContent = minimized[commentary.id] ? '[+]' : '[–]';
-        header.append(title, toggle);
+        toggle.setAttribute(
+          'aria-label',
+          `${minimized[commentary.id] ? 'Expand' : 'Collapse'} ${commentary.title}`
+        );
+        const actions = document.createElement('span');
+        actions.className = 'comm-card-actions';
+        if (commentary.editable) {
+          addUserContentActions(
+            actions, 'commentary', commentary.id, commentary.title, body
+          );
+        }
+        actions.appendChild(toggle);
+        header.append(title, actions);
         const toggleCard = () => {
           minimized[commentary.id] = !card.classList.toggle('minimized');
           toggle.textContent = minimized[commentary.id] ? '[+]' : '[–]';
+          toggle.setAttribute(
+            'aria-label',
+            `${minimized[commentary.id] ? 'Expand' : 'Collapse'} ${commentary.title}`
+          );
         };
-        header.addEventListener('click', toggleCard);
-        header.addEventListener('keydown', event => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            toggleCard();
-          }
+        toggle.addEventListener('click', toggleCard);
+        header.addEventListener('click', event => {
+          if (!event.target.closest('button')) toggleCard();
         });
-        const body = document.createElement('div');
-        body.className = 'comm-card-body';
         const metadata = document.createElement('p');
         metadata.className = 'comm-metadata';
         metadata.textContent = `${commentary.author} · Written: ${commentary.date_written}`;
@@ -944,8 +1074,11 @@
             note.className = 'comm-entry';
             const label = document.createElement('div');
             label.className = 'comm-verse-label';
-            label.textContent = entry.verse === null
-              ? 'Chapter note' : `Verse ${entry.verse}`;
+            const verses = entry.verses
+              || (entry.verse === null ? [] : [entry.verse]);
+            label.textContent = !verses.length
+              ? 'Chapter note'
+              : `${verses.length === 1 ? 'Verse' : 'Verses'} ${verses.join(', ')}`;
             const text = renderMarkdown(entry.text, entry.format);
             note.append(label, text);
             body.appendChild(note);
@@ -974,26 +1107,39 @@
         card.className = `comm-card${minimized[sermon.id] ? ' minimized' : ''}`;
         const header = document.createElement('div');
         header.className = 'comm-card-header';
-        header.setAttribute('role', 'button');
-        header.tabIndex = 0;
+        const body = document.createElement('div');
+        body.className = 'comm-card-body';
         const title = document.createElement('span');
         title.textContent = sermon.title;
-        const toggle = document.createElement('span');
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'card-toggle';
         toggle.textContent = minimized[sermon.id] ? '[+]' : '[–]';
-        header.append(title, toggle);
+        toggle.setAttribute(
+          'aria-label',
+          `${minimized[sermon.id] ? 'Expand' : 'Collapse'} ${sermon.title}`
+        );
+        const actions = document.createElement('span');
+        actions.className = 'comm-card-actions';
+        if (sermon.editable) {
+          addUserContentActions(
+            actions, 'sermon', sermon.archive_id, sermon.title, body
+          );
+        }
+        actions.appendChild(toggle);
+        header.append(title, actions);
         const toggleCard = () => {
           minimized[sermon.id] = !card.classList.toggle('minimized');
           toggle.textContent = minimized[sermon.id] ? '[+]' : '[–]';
+          toggle.setAttribute(
+            'aria-label',
+            `${minimized[sermon.id] ? 'Expand' : 'Collapse'} ${sermon.title}`
+          );
         };
-        header.addEventListener('click', toggleCard);
-        header.addEventListener('keydown', event => {
-          if (event.key === 'Enter' || event.key === ' ') {
-            event.preventDefault();
-            toggleCard();
-          }
+        toggle.addEventListener('click', toggleCard);
+        header.addEventListener('click', event => {
+          if (!event.target.closest('button')) toggleCard();
         });
-        const body = document.createElement('div');
-        body.className = 'comm-card-body';
         const metadata = document.createElement('p');
         metadata.className = 'comm-metadata';
         metadata.textContent = `${sermon.author} · ${sermon.date_written}`;
@@ -1037,6 +1183,203 @@
       document.getElementById('prevChapterBtn').disabled = index <= 0;
       document.getElementById('nextChapterBtn').disabled =
         !book || index < 0 || index === book.chapters.length - 1;
+    }
+
+    function openContentEditor(type, archiveId = null, existingContent = null) {
+      const isSermon = type === 'sermon';
+      const editor = document.getElementById(
+        isSermon ? 'sermonEditor' : 'commentaryEditor'
+      );
+      const currentForm = editor.querySelector('form');
+      if (currentForm) {
+        if ((currentForm.dataset.archiveId || '') === (archiveId || '')) {
+          currentForm.elements.namedItem('title').focus();
+          return;
+        }
+        if (!window.confirm('Discard the current unsaved editor contents?')) return;
+      }
+      editor.replaceChildren();
+      document.getElementById(
+        isSermon ? 'sermonsSection' : 'commentariesSection'
+      ).open = true;
+
+      const panel = document.createElement('section');
+      panel.className = 'content-editor';
+      const heading = document.createElement('h3');
+      const contentType = isSermon ? 'sermon' : 'commentary';
+      heading.textContent = `${archiveId ? 'Edit' : 'Create'} ${contentType}`;
+      const form = document.createElement('form');
+      form.className = 'content-editor-form';
+      if (archiveId) form.dataset.archiveId = archiveId;
+
+      const addField = (name, labelText, elementName, options = {}) => {
+        const label = document.createElement('label');
+        const input = document.createElement(elementName);
+        input.id = `${type}-${name}`;
+        input.name = name;
+        input.required = options.required !== false;
+        if (options.rows) input.rows = options.rows;
+        if (options.maxLength) input.maxLength = options.maxLength;
+        if (options.value) input.value = options.value;
+        label.htmlFor = input.id;
+        label.append(document.createTextNode(labelText), input);
+        form.appendChild(label);
+        return input;
+      };
+
+      const titleInput = addField('title', 'Title', 'input', { maxLength: 200 });
+      const authorInput = addField(
+        'author', 'Author', 'input', { maxLength: 120, value: 'User' }
+      );
+      const references = addField(
+        'references', 'Bible references', 'textarea', { rows: 3 }
+      );
+      const referenceHelp = document.createElement('p');
+      referenceHelp.className = 'reference-help';
+      referenceHelp.textContent = isSermon
+        ? 'Enter one or more references, one per line. A verse range such as Genesis 1:1-3 is supported.'
+        : 'Enter one or more verses from the same book, one reference per line. Verse ranges such as Genesis 1:1-3 are supported.';
+      form.appendChild(referenceHelp);
+      const markdownInput = addField(
+        'text', isSermon ? 'Sermon Markdown' : 'Commentary Markdown',
+        'textarea', { rows: 12, maxLength: 100000, required: false });
+
+      if (existingContent) {
+        titleInput.value = existingContent.title;
+        authorInput.value = existingContent.author;
+        references.value = existingContent.references;
+        markdownInput.value = existingContent.text;
+      } else {
+        const selected = [...selectedVerses].sort((a, b) => a - b);
+        if (!selected.length && chapterData) {
+          const firstVerse = chapterData.blocks
+            .flatMap(block => block.verses || [])[0];
+          if (firstVerse) selected.push(firstVerse.num);
+        }
+        references.value = selected
+          .map(verse => `${currentBook} ${currentChapter}:${verse}`)
+          .join('\n');
+      }
+
+      const previewToggle = document.createElement('button');
+      previewToggle.type = 'button';
+      previewToggle.textContent = 'View Markdown';
+      const markdownLabel = markdownInput.closest('label');
+      const markdownPreview = document.createElement('div');
+      markdownPreview.className = 'markdown-preview';
+      markdownPreview.setAttribute('aria-label', 'Markdown preview');
+      markdownPreview.hidden = true;
+      previewToggle.addEventListener('click', () => {
+        const showingPreview = markdownPreview.hidden;
+        if (showingPreview) {
+          markdownPreview.replaceChildren(
+            renderMarkdown(markdownInput.value, 'markdown')
+          );
+        }
+        markdownLabel.hidden = showingPreview;
+        markdownPreview.hidden = !showingPreview;
+        previewToggle.textContent = showingPreview
+          ? 'Edit Markdown' : 'View Markdown';
+      });
+      form.append(previewToggle, markdownPreview);
+
+      const error = document.createElement('p');
+      error.className = 'content-form-error';
+      error.setAttribute('role', 'alert');
+      error.hidden = true;
+      const progress = document.createElement('p');
+      progress.className = 'reference-help';
+      progress.setAttribute('role', 'status');
+      progress.setAttribute('aria-live', 'polite');
+      progress.hidden = true;
+      form.appendChild(error);
+      form.appendChild(progress);
+      const actions = document.createElement('div');
+      actions.className = 'content-form-actions';
+      const cancel = document.createElement('button');
+      cancel.type = 'button';
+      cancel.textContent = 'Cancel';
+      cancel.addEventListener('click', () => editor.replaceChildren());
+      const save = document.createElement('button');
+      save.type = 'submit';
+      save.textContent = `${archiveId ? 'Save changes' : 'Save'} ${contentType}`;
+      actions.append(cancel, save);
+      form.appendChild(actions);
+      panel.append(heading, form);
+      editor.appendChild(panel);
+
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        save.disabled = true;
+        save.textContent = 'Saving...';
+        error.hidden = true;
+        progress.textContent = `Saving ${isSermon ? 'sermon' : 'commentary'}...`;
+        progress.hidden = false;
+        let saved = false;
+        try {
+          const collectionEndpoint = isSermon
+            ? '/api/user-sermons' : '/api/user-commentaries';
+          const endpoint = archiveId
+            ? `${collectionEndpoint}/${encodeURIComponent(archiveId)}`
+            : collectionEndpoint;
+          const response = await fetch(endpoint, {
+            method: archiveId ? 'PUT' : 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(Object.fromEntries(new FormData(form))),
+          });
+          if (!response.ok) {
+            const message = await response.text();
+            throw new Error(message || `Request failed (${response.status})`);
+          }
+          saved = true;
+          await refreshCurrentSources();
+          const status = document.createElement('p');
+          status.className = 'content-save-success';
+          status.setAttribute('role', 'status');
+          status.textContent = 'Saved successfully. The source list has been refreshed.';
+          editor.replaceChildren(status);
+        } catch (saveError) {
+          if (saved) {
+            const status = document.createElement('p');
+            status.className = 'content-save-success';
+            status.setAttribute('role', 'status');
+            status.textContent =
+              'Saved successfully, but the source list could not be refreshed. Navigate away and back to see it.';
+            editor.replaceChildren(status);
+          } else {
+            error.textContent = `Unable to save: ${saveError.message}`;
+            error.hidden = false;
+            save.disabled = false;
+            save.textContent = `${archiveId ? 'Save changes' : 'Save'} ${contentType}`;
+            progress.hidden = true;
+          }
+          console.error('Unable to save or refresh user content.', saveError);
+        }
+      });
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      form.elements.namedItem('title').focus();
+    }
+
+    async function refreshCurrentSources() {
+      const book = currentBook;
+      const chapter = currentChapter;
+      const id = requestId;
+      const pathBook = encodeURIComponent(book);
+      const [updatedCommentaries, updatedSermons] = await Promise.all([
+        fetchJson(`/api/commentaries/${pathBook}/${chapter}`),
+        fetchJson(`/api/sermons/${pathBook}/${chapter}`),
+      ]);
+      if (id !== requestId || book !== currentBook || chapter !== currentChapter) {
+        return;
+      }
+      commentaries = updatedCommentaries;
+      sermons = updatedSermons;
+      renderCommentaries();
+      renderSermons();
+      document.getElementById('loadedFilesCount').textContent =
+        `${commentaries.length} source${commentaries.length === 1 ? '' : 's'}`;
+      document.getElementById('loadedSermonsCount').textContent =
+        `${sermons.length} sermon${sermons.length === 1 ? '' : 's'}`;
     }
 
     function applySettings() {
@@ -1115,6 +1458,13 @@
     document.getElementById('footnoteClose').addEventListener('click', () => {
       footnotePopup.classList.remove('visible');
     });
+    for (const button of document.querySelectorAll('[data-create-content]')) {
+      button.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        openContentEditor(button.dataset.createContent);
+      });
+    }
     document.getElementById('prevChapterBtn').addEventListener('click', () => {
       const book = books.find(item => item.id === currentBookId);
       if (book) {

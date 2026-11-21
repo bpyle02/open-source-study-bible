@@ -1,4 +1,7 @@
 __pycache__/
-markup/*.json.gz
 cache/*
-old files/
+node_modules/
+packages/*/dist/
+content-output/
+content-manifest.json
+.env

@@ -1,0 +1,454 @@
+{
+  "report_schema_version": 1,
+  "generated_at": "2026-11-12T02:23:34.119680+00:00",
+  "methodology": {
+    "database_access": "SQLite URI mode=ro with PRAGMA query_only=ON",
+    "application_imported": false,
+    "timing_scope": "Warm OS-cache, single-process local baseline; not a production SLA",
+    "percentile_method": "Nearest-rank p95 over measured runs after one warmup",
+    "includes_json_decompression": [
+      "bible_chapter_fetch_and_decode",
+      "commentaries_fetch_and_decode"
+    ]
+  },
+  "environment": {
+    "platform": "Windows-11-10.0.26200-SP0",
+    "python_version": "3.14.3",
+    "sqlite_runtime_version": "3.50.4"
+  },
+  "database": {
+    "path": "cache\\reader.sqlite3",
+    "file_bytes": 269238272,
+    "sqlite_version": "3.50.4",
+    "journal_mode": "delete",
+    "page_size": 4096,
+    "page_count": 65732,
+    "freelist_count": 0,
+    "schema_version": "11",
+    "cache_manifest_matches_sources": true,
+    "table_counts": {
+      "bible_books": 132,
+      "bible_chapters": 2378,
+      "commentaries": 12,
+      "commentary_books": 592,
+      "commentary_chapters": 10334,
+      "sermons": 816,
+      "sermon_references": 1297,
+      "cross_references": 1011672,
+      "cross_reference_notes": 30557
+    },
+    "explicit_indexes": [
+      {
+        "name": "commentary_books_by_name",
+        "table": "commentary_books",
+        "sql": "CREATE INDEX commentary_books_by_name\n                ON commentary_books (normalized_name, commentary_id)"
+      },
+      {
+        "name": "sermon_references_by_passage",
+        "table": "sermon_references",
+        "sql": "CREATE INDEX sermon_references_by_passage\n                ON sermon_references (normalized_name, chapter, verse)"
+      }
+    ]
+  },
+  "sources": {
+    "scope": "Non-user repository source inventory; inclusion is not redistribution approval",
+    "includes_private_user_content": false,
+    "source_files": [
+      {
+        "path": "bibles/bsb_translation.json.gz",
+        "compressed_bytes": 1717415,
+        "expanded_bytes": 10201971,
+        "sha256": "96543287eae0818d9b5ad1f30f44a6606ae8dfca5369a1ec48a8e2dad6e86e2e"
+      },
+      {
+        "path": "bibles/engwebp_translation.json.gz",
+        "compressed_bytes": 1611159,
+        "expanded_bytes": 9269410,
+        "sha256": "b288ebc493d63052aae86a89b15ddb5fa8985ddcc0c1f7099a5930d4dfdc5626"
+      },
+      {
+        "path": "commentaries/barnes.json.gz",
+        "compressed_bytes": 10250147,
+        "expanded_bytes": 30478295,
+        "sha256": "295387810568d737162c1be74f02ef091bfb35162b8782cce04337d9514c70d9"
+      },
+      {
+        "path": "commentaries/calvin.gz",
+        "compressed_bytes": 13748455,
+        "expanded_bytes": 40288647,
+        "sha256": "7103aea00d2e4f43fce0219c68df4153aa7436843450414e62918886bfb36695"
+      },
+      {
+        "path": "commentaries/commentary-critical.gz",
+        "compressed_bytes": 4172757,
+        "expanded_bytes": 11703111,
+        "sha256": "af32175dda3f4d7193ae5bf33b636f4e5ba0ed625c736831abd77426eda7a08a"
+      },
+      {
+        "path": "commentaries/gill.json.gz",
+        "compressed_bytes": 15603671,
+        "expanded_bytes": 47364417,
+        "sha256": "b08c080adf3baa0cff5f017dcb19351029900ea635a868cbcc5b4e17dc50ab5d"
+      },
+      {
+        "path": "commentaries/guzik.json.gz",
+        "compressed_bytes": 9400692,
+        "expanded_bytes": 30205728,
+        "sha256": "6e6c268b0c916cef0c78a0cd0cd789d7793c4ba633fd7947128efdd055b77769"
+      },
+      {
+        "path": "commentaries/henry.json.gz",
+        "compressed_bytes": 13257997,
+        "expanded_bytes": 41785661,
+        "sha256": "e23a71e09df857fc3e060ea92024b3029d5ae8615e6869ce39ffc85660dc52b5"
+      },
+      {
+        "path": "commentaries/luther-selected-passages.json.gz",
+        "compressed_bytes": 11986986,
+        "expanded_bytes": 175432025,
+        "sha256": "c29650ab2c12cce2ea6497af70929a3b0f4532fd81dfaf75c5d8c360f6614088"
+      },
+      {
+        "path": "commentaries/luther.gz",
+        "compressed_bytes": 161009,
+        "expanded_bytes": 506946,
+        "sha256": "3a27d95fb0320a7faf89179277d9d287a0a9c48f75aa2b8f8c6d05f94d632c75"
+      },
+      {
+        "path": "commentaries/net-translation-notes.json.gz",
+        "compressed_bytes": 936896,
+        "expanded_bytes": 6410297,
+        "sha256": "8f3be4e7256cee88a9875d95c7c4f0c19bcd326f7f82491cf1c81a6b7a3606ed"
+      },
+      {
+        "path": "commentaries/poole.json.gz",
+        "compressed_bytes": 6816311,
+        "expanded_bytes": 20736372,
+        "sha256": "f27480664e3b42c9938354a968cef046dfd84aab4022f1cbae27cc8cd9bbe45d"
+      },
+      {
+        "path": "commentaries/ryle.json.gz",
+        "compressed_bytes": 1444778,
+        "expanded_bytes": 4201593,
+        "sha256": "7b0ad4e6b8662f09dc0fa4b6d90143b2b33f3693a73748435577ce931b99e925"
+      },
+      {
+        "path": "commentaries/spurgeon.json.gz",
+        "compressed_bytes": 1285881,
+        "expanded_bytes": 4128019,
+        "sha256": "674fc176788e0262594cbf4ac8ed93be78b6dab1f84e5fa07814921928217601"
+      },
+      {
+        "path": "commentaries/treasury-of-david.json.gz",
+        "compressed_bytes": 4546289,
+        "expanded_bytes": 12650474,
+        "sha256": "61a7ad5ae0a25f9886767b51098e9173787adf26632cbe8fb7d42d19c67a11bd"
+      },
+      {
+        "path": "commentaries/wesley.json.gz",
+        "compressed_bytes": 2171768,
+        "expanded_bytes": 7124731,
+        "sha256": "3f56dbe8d4d86256724ae048173d4e055734ce99840f03c2386edd517945a27f"
+      },
+      {
+        "path": "sermons/spurgeon.json.gz",
+        "compressed_bytes": 11079847,
+        "expanded_bytes": 30702128,
+        "sha256": "f63113fa6c6bf3500533ec08eaa58a1b9fcb3f6ba7ad657132d11af098abf5ba"
+      },
+      {
+        "path": "cross-references/open-bible_cross_references.json.gz",
+        "compressed_bytes": 2260378,
+        "expanded_bytes": 19336385,
+        "sha256": "4c95cb63ff7a81e5cc6e4cc5a9e50951cf1393d59a7c2753b76a93bbc125fe5a"
+      },
+      {
+        "path": "cross-references/tsk_cross_references.json.gz",
+        "compressed_bytes": 7411438,
+        "expanded_bytes": 51995338,
+        "sha256": "5c0647e47ffcc4945efb656df9a6c2a5e262e95a3300608906c8497fb81bf1f9"
+      },
+      {
+        "path": "footnotes/bsb_footnotes.json.gz",
+        "compressed_bytes": 118219,
+        "expanded_bytes": 750793,
+        "sha256": "6c1d2de12e24c6aed3a46ccd4be40020853328626e291f8345c59a1f9729cf9a"
+      },
+      {
+        "path": "interlinear/bsb_interlinear.json.gz",
+        "compressed_bytes": 12101506,
+        "expanded_bytes": 107538134,
+        "sha256": "cc69f8e9748e48e86df0881298f9fd66f8f12b034e6bbeeb3de6c8569c743b7c"
+      }
+    ],
+    "source_file_count": 21,
+    "source_compressed_bytes": 132083599,
+    "source_expanded_bytes": 662810475,
+    "private_user_file_count": 4,
+    "private_user_compressed_bytes": 830,
+    "expanded_sizes_and_hashes_omitted": false
+  },
+  "benchmarks": [
+    {
+      "operation": "bible_chapter_fetch_and_decode",
+      "passage": "GEN 1",
+      "result_unit": "bible_chapter",
+      "result_count": 31,
+      "query_plan": [
+        "SEARCH bible_chapters USING INDEX sqlite_autoindex_bible_chapters_1 (translation_id=? AND book_id=? AND chapter=?)"
+      ],
+      "warmup_ms": 0.496,
+      "measured_runs": 5,
+      "minimum_ms": 0.109,
+      "median_ms": 0.118,
+      "mean_ms": 0.12,
+      "p95_ms": 0.142,
+      "maximum_ms": 0.142
+    },
+    {
+      "operation": "cross_references_by_chapter",
+      "passage": "GEN 1",
+      "result_unit": "cross_references",
+      "result_count": 1112,
+      "query_plan": [
+        "SCAN cross_references",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 53.575,
+      "measured_runs": 5,
+      "minimum_ms": 52.128,
+      "median_ms": 52.48,
+      "mean_ms": 52.842,
+      "p95_ms": 53.849,
+      "maximum_ms": 53.849
+    },
+    {
+      "operation": "cross_reference_notes_by_chapter",
+      "passage": "GEN 1",
+      "result_unit": "cross_reference_notes",
+      "result_count": 31,
+      "query_plan": [
+        "SCAN cross_reference_notes",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 9.3,
+      "measured_runs": 5,
+      "minimum_ms": 8.952,
+      "median_ms": 9.193,
+      "mean_ms": 9.218,
+      "p95_ms": 9.55,
+      "maximum_ms": 9.55
+    },
+    {
+      "operation": "commentaries_fetch_and_decode",
+      "passage": "GEN 1",
+      "result_unit": "commentary_sources",
+      "result_count": 10,
+      "query_plan": [
+        "SEARCH b USING INDEX commentary_books_by_name (normalized_name=?)",
+        "SEARCH c USING INDEX sqlite_autoindex_commentaries_1 (commentary_id=?)",
+        "SEARCH ch USING INDEX sqlite_autoindex_commentary_chapters_1 (commentary_id=? AND book_id=? AND chapter=?) LEFT-JOIN",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 1.912,
+      "measured_runs": 5,
+      "minimum_ms": 1.442,
+      "median_ms": 1.547,
+      "mean_ms": 1.561,
+      "p95_ms": 1.667,
+      "maximum_ms": 1.667
+    },
+    {
+      "operation": "sermons_by_chapter",
+      "passage": "GEN 1",
+      "result_unit": "sermon_reference_rows",
+      "result_count": 3,
+      "query_plan": [
+        "SEARCH r USING INDEX sermon_references_by_passage (normalized_name=? AND chapter=?)",
+        "SEARCH s USING INDEX sqlite_autoindex_sermons_1 (sermon_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 0.262,
+      "measured_runs": 5,
+      "minimum_ms": 0.068,
+      "median_ms": 0.07,
+      "mean_ms": 0.105,
+      "p95_ms": 0.234,
+      "maximum_ms": 0.234
+    },
+    {
+      "operation": "bible_chapter_fetch_and_decode",
+      "passage": "PSA 119",
+      "result_unit": "bible_chapter",
+      "result_count": 176,
+      "query_plan": [
+        "SEARCH bible_chapters USING INDEX sqlite_autoindex_bible_chapters_1 (translation_id=? AND book_id=? AND chapter=?)"
+      ],
+      "warmup_ms": 0.378,
+      "measured_runs": 5,
+      "minimum_ms": 0.268,
+      "median_ms": 0.276,
+      "mean_ms": 0.294,
+      "p95_ms": 0.354,
+      "maximum_ms": 0.354
+    },
+    {
+      "operation": "cross_references_by_chapter",
+      "passage": "PSA 119",
+      "result_unit": "cross_references",
+      "result_count": 5801,
+      "query_plan": [
+        "SCAN cross_references",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 57.667,
+      "measured_runs": 5,
+      "minimum_ms": 57.151,
+      "median_ms": 57.925,
+      "mean_ms": 57.909,
+      "p95_ms": 58.511,
+      "maximum_ms": 58.511
+    },
+    {
+      "operation": "cross_reference_notes_by_chapter",
+      "passage": "PSA 119",
+      "result_unit": "cross_reference_notes",
+      "result_count": 176,
+      "query_plan": [
+        "SCAN cross_reference_notes",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 9.676,
+      "measured_runs": 5,
+      "minimum_ms": 9.064,
+      "median_ms": 9.193,
+      "mean_ms": 9.34,
+      "p95_ms": 10.066,
+      "maximum_ms": 10.066
+    },
+    {
+      "operation": "commentaries_fetch_and_decode",
+      "passage": "PSA 119",
+      "result_unit": "commentary_sources",
+      "result_count": 10,
+      "query_plan": [
+        "SEARCH b USING INDEX commentary_books_by_name (normalized_name=?)",
+        "SEARCH c USING INDEX sqlite_autoindex_commentaries_1 (commentary_id=?)",
+        "SEARCH ch USING INDEX sqlite_autoindex_commentary_chapters_1 (commentary_id=? AND book_id=? AND chapter=?) LEFT-JOIN",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 18.082,
+      "measured_runs": 5,
+      "minimum_ms": 16.643,
+      "median_ms": 17.424,
+      "mean_ms": 17.353,
+      "p95_ms": 17.918,
+      "maximum_ms": 17.918
+    },
+    {
+      "operation": "sermons_by_chapter",
+      "passage": "PSA 119",
+      "result_unit": "sermon_reference_rows",
+      "result_count": 3,
+      "query_plan": [
+        "SEARCH r USING INDEX sermon_references_by_passage (normalized_name=? AND chapter=?)",
+        "SEARCH s USING INDEX sqlite_autoindex_sermons_1 (sermon_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 0.419,
+      "measured_runs": 5,
+      "minimum_ms": 0.129,
+      "median_ms": 0.136,
+      "mean_ms": 0.154,
+      "p95_ms": 0.222,
+      "maximum_ms": 0.222
+    },
+    {
+      "operation": "bible_chapter_fetch_and_decode",
+      "passage": "JHN 3",
+      "result_unit": "bible_chapter",
+      "result_count": 36,
+      "query_plan": [
+        "SEARCH bible_chapters USING INDEX sqlite_autoindex_bible_chapters_1 (translation_id=? AND book_id=? AND chapter=?)"
+      ],
+      "warmup_ms": 0.205,
+      "measured_runs": 5,
+      "minimum_ms": 0.108,
+      "median_ms": 0.11,
+      "mean_ms": 0.113,
+      "p95_ms": 0.122,
+      "maximum_ms": 0.122
+    },
+    {
+      "operation": "cross_references_by_chapter",
+      "passage": "JHN 3",
+      "result_unit": "cross_references",
+      "result_count": 2052,
+      "query_plan": [
+        "SCAN cross_references",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 53.667,
+      "measured_runs": 5,
+      "minimum_ms": 53.072,
+      "median_ms": 53.825,
+      "mean_ms": 56.038,
+      "p95_ms": 65.921,
+      "maximum_ms": 65.921
+    },
+    {
+      "operation": "cross_reference_notes_by_chapter",
+      "passage": "JHN 3",
+      "result_unit": "cross_reference_notes",
+      "result_count": 36,
+      "query_plan": [
+        "SCAN cross_reference_notes",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 9.654,
+      "measured_runs": 5,
+      "minimum_ms": 9.279,
+      "median_ms": 9.533,
+      "mean_ms": 9.585,
+      "p95_ms": 9.93,
+      "maximum_ms": 9.93
+    },
+    {
+      "operation": "commentaries_fetch_and_decode",
+      "passage": "JHN 3",
+      "result_unit": "commentary_sources",
+      "result_count": 10,
+      "query_plan": [
+        "SEARCH b USING INDEX commentary_books_by_name (normalized_name=?)",
+        "SEARCH c USING INDEX sqlite_autoindex_commentaries_1 (commentary_id=?)",
+        "SEARCH ch USING INDEX sqlite_autoindex_commentary_chapters_1 (commentary_id=? AND book_id=? AND chapter=?) LEFT-JOIN",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 3.404,
+      "measured_runs": 5,
+      "minimum_ms": 2.695,
+      "median_ms": 2.963,
+      "mean_ms": 2.893,
+      "p95_ms": 3.006,
+      "maximum_ms": 3.006
+    },
+    {
+      "operation": "sermons_by_chapter",
+      "passage": "JHN 3",
+      "result_unit": "sermon_reference_rows",
+      "result_count": 6,
+      "query_plan": [
+        "SEARCH r USING INDEX sermon_references_by_passage (normalized_name=? AND chapter=?)",
+        "SEARCH s USING INDEX sqlite_autoindex_sermons_1 (sermon_id=?)",
+        "USE TEMP B-TREE FOR ORDER BY"
+      ],
+      "warmup_ms": 0.465,
+      "measured_runs": 5,
+      "minimum_ms": 0.177,
+      "median_ms": 0.188,
+      "mean_ms": 0.19,
+      "p95_ms": 0.21,
+      "maximum_ms": 0.21
+    }
+  ]
+}

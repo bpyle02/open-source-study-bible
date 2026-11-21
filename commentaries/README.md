@@ -122,3 +122,16 @@ wrapped in the array form's `data` object):
 
 The map key supplies the book ID and chapter number. Both the array and map
 forms become the same displayed chapter content after import.
+
+## User-created commentaries
+
+Use the **Create commentary** button beside the Commentaries heading to save a
+Markdown commentary archive in this directory. User-created entries use the
+object/map form, with one `content` item per chapter and a `verses` array to
+associate the Markdown body with one or more verses. A single commentary may
+span chapters in one book, but cannot span books. References may be entered as
+`Book Chapter:Verse` or `Book Chapter:StartVerse-EndVerse`. These
+`user-*.json.gz` files are local user data and are excluded from Git. The
+Markdown body may be left blank for an in-progress draft. User commentary cards
+include edit and delete controls; the inline editor remains open as you
+navigate passages and can preview rendered Markdown before saving.

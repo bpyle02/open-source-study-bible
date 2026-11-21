@@ -5,8 +5,10 @@ import re
 import sqlite3
 import tempfile
 import threading
+import uuid
 import zlib
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 from flask import Flask, abort, jsonify, render_template, request
@@ -47,6 +49,7 @@ SERMON_FILES = sorted(SERMONS_DIR.glob("*.json.gz"))
 FOOTNOTE_FILES = sorted(FOOTNOTES_DIR.glob("*.json.gz"))
 CROSS_REFERENCE_FILES = sorted(CROSS_REFERENCES_DIR.glob("*.json.gz"))
 MARKUP_LOCK = threading.Lock()
+USER_ARCHIVE_LOCK = threading.Lock()
 MARKUP_TYPES = {"highlight", "underline", "bracket"}
 MARKUP_COLOR_PATTERN = re.compile(r"#[0-9a-fA-F]{6}")
 
@@ -73,14 +76,28 @@ def extract_entries(record):
         if not text:
             continue
         number = item.get("number")
+        verses = item.get("verses")
+        if isinstance(verses, list):
+            verses = sorted({
+                verse for verse in verses
+                if isinstance(verse, int) and not isinstance(verse, bool)
+            })
+        else:
+            verses = []
+        if isinstance(number, int) and not isinstance(number, bool):
+            verses = [number]
         entries.append({
-            "verse": number if isinstance(number, int) else None,
+            "verse": (
+                number if isinstance(number, int) and not isinstance(number, bool)
+                else None
+            ),
+            "verses": verses,
             "text": text,
             "format": "markdown",
         })
     entries.sort(key=lambda entry: (
-        entry["verse"] is None,
-        entry["verse"] if entry["verse"] is not None else 0,
+        not entry["verses"],
+        entry["verses"][0] if entry["verses"] else 0,
     ))
     return entries
 
@@ -677,7 +694,9 @@ def build_database(target, manifest):
                 text = sermon.get("text")
                 references = sermon.get("references")
                 if (not all(isinstance(value, str) and value.strip()
-                            for value in (title, author, date_written, text))
+                            for value in (title, author, date_written))
+                        or not isinstance(text, str)
+                        or (not text.strip() and not path.name.startswith("user-"))
                         or not isinstance(references, list)
                         or not references):
                     raise ValueError(f"Invalid sermon record in {path}")
@@ -833,6 +852,401 @@ def write_verse_markups(verse_markups):
         temporary_path.unlink(missing_ok=True)
 
 
+def parse_user_references(value):
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("Enter at least one Bible reference.")
+
+    with closing(open_database()) as connection:
+        book_rows = connection.execute(
+            "SELECT book_id, name FROM bible_books "
+            "WHERE translation_id = ? ORDER BY book_order",
+            ("BSB",),
+        ).fetchall()
+    book_names = {row["book_id"]: row["name"] for row in book_rows}
+    references = []
+    reference_pattern = re.compile(
+        r"(.+?)\s+(\d+):(\d+)(?:\s*[-–]\s*(\d+))?"
+    )
+    for raw_reference in re.split(r"[\n,;]+", value):
+        raw_reference = raw_reference.strip()
+        if not raw_reference:
+            continue
+        match = reference_pattern.fullmatch(raw_reference)
+        if match is None:
+            raise ValueError(
+                f"Invalid reference '{raw_reference}'. Use Book Chapter:Verse."
+            )
+        book_name, chapter_text, start_text, end_text = match.groups()
+        try:
+            book_id = resolve_book_name(book_name.strip(), book_names)
+        except ValueError as error:
+            raise ValueError(f"Unknown Bible book in '{raw_reference}'.") from error
+        chapter = int(chapter_text)
+        start_verse = int(start_text)
+        end_verse = int(end_text) if end_text else start_verse
+        if end_verse < start_verse:
+            raise ValueError(f"Invalid verse range in '{raw_reference}'.")
+        if end_verse - start_verse > 249:
+            raise ValueError("A reference cannot include more than 250 verses.")
+        references.extend(
+            (book_id, book_names[book_id], chapter, verse)
+            for verse in range(start_verse, end_verse + 1)
+        )
+        if len(references) > 250:
+            raise ValueError("A submission cannot include more than 250 verses.")
+
+    if not references:
+        raise ValueError("Enter at least one Bible reference.")
+    unique_references = list(dict.fromkeys(references))
+    verse_cache = {}
+    with closing(open_database()) as connection:
+        for book_id, book_name, chapter, verse in unique_references:
+            key = (book_id, chapter)
+            if key not in verse_cache:
+                row = connection.execute(
+                    "SELECT payload FROM bible_chapters "
+                    "WHERE translation_id = ? AND book_id = ? AND chapter = ?",
+                    ("BSB", book_id, chapter),
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"Chapter not found: {book_name} {chapter}.")
+                payload = json.loads(zlib.decompress(row["payload"]))
+                verse_cache[key] = {
+                    item["num"]
+                    for block in payload.get("blocks", [])
+                    for item in block.get("verses", [])
+                    if isinstance(item, dict)
+                    and isinstance(item.get("num"), int)
+                }
+            if verse not in verse_cache[key]:
+                raise ValueError(
+                    f"Verse not found: {book_name} {chapter}:{verse}."
+                )
+    return [
+        {"book_id": book_id, "book": book_name, "chapter": chapter, "verse": verse}
+        for book_id, book_name, chapter, verse in unique_references
+    ]
+
+
+def require_user_text(data, field, label, maximum):
+    value = data.get(field)
+    if not isinstance(value, str) or not value.strip():
+        abort(400, description=f"{label} is required.")
+    value = value.strip()
+    if len(value) > maximum:
+        abort(400, description=f"{label} cannot exceed {maximum} characters.")
+    return value
+
+
+def optional_user_text(data, field, label, maximum):
+    value = data.get(field, "")
+    if not isinstance(value, str):
+        abort(400, description=f"{label} must be text.")
+    value = value.strip()
+    if len(value) > maximum:
+        abort(400, description=f"{label} cannot exceed {maximum} characters.")
+    return value
+
+
+def write_user_archive(directory, title, data):
+    slug = re.sub(r"[^a-z0-9]+", "-", title.casefold()).strip("-")[:48]
+    archive_path = directory / f"user-{slug or 'content'}-{uuid.uuid4().hex}.json.gz"
+    directory.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+            prefix="user-archive-", suffix=".json.gz", dir=directory,
+            delete=False) as temporary_file:
+        temporary_path = Path(temporary_file.name)
+    try:
+        with gzip.open(temporary_path, "wt", encoding="utf-8") as output_file:
+            json.dump(data, output_file, ensure_ascii=False, separators=(",", ":"))
+        os.replace(temporary_path, archive_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    return archive_path
+
+
+def index_user_archive(connection, archive_path, data):
+    if archive_path.parent == SERMONS_DIR:
+        existing = connection.execute(
+            "SELECT sort_order FROM sermons WHERE source_file = ? "
+            "ORDER BY sort_order LIMIT 1",
+            (archive_path.name,),
+        ).fetchone()
+        if existing:
+            sort_order = existing["sort_order"]
+            sermon_ids = [
+                row["sermon_id"] for row in connection.execute(
+                    "SELECT sermon_id FROM sermons WHERE source_file = ?",
+                    (archive_path.name,),
+                )
+            ]
+            for sermon_id in sermon_ids:
+                connection.execute(
+                    "DELETE FROM sermon_references WHERE sermon_id = ?",
+                    (sermon_id,),
+                )
+            connection.execute(
+                "DELETE FROM sermons WHERE source_file = ?", (archive_path.name,)
+            )
+        else:
+            sort_order = connection.execute(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM sermons"
+            ).fetchone()[0]
+        for sermon_index, sermon in enumerate(data.get("sermons", [])):
+            sermon_id = f"{archive_path.name}:{sermon_index}"
+            connection.execute(
+                "INSERT INTO sermons "
+                "(sermon_id, source_file, title, author, date_written, "
+                "text, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    sermon_id,
+                    archive_path.name,
+                    sermon["title"],
+                    sermon["author"],
+                    sermon["date_written"],
+                    sermon["text"],
+                    sort_order + sermon_index,
+                ),
+            )
+            for reference in sermon["references"]:
+                connection.execute(
+                    "INSERT INTO sermon_references "
+                    "(sermon_id, normalized_name, book_name, chapter, verse) "
+                    "VALUES (?, ?, ?, ?, ?)",
+                    (
+                        sermon_id,
+                        normalize_book_name(reference["book"]),
+                        reference["book"],
+                        reference["chapter"],
+                        reference["verse"],
+                    ),
+                )
+    elif archive_path.parent == COMMENTARIES_DIR:
+        commentary_id = archive_path.name
+        existing = connection.execute(
+            "SELECT sort_order FROM commentaries WHERE commentary_id = ?",
+            (commentary_id,),
+        ).fetchone()
+        if existing:
+            sort_order = existing["sort_order"]
+            connection.execute(
+                "DELETE FROM commentary_chapters WHERE commentary_id = ?",
+                (commentary_id,),
+            )
+            connection.execute(
+                "DELETE FROM commentary_books WHERE commentary_id = ?",
+                (commentary_id,),
+            )
+            connection.execute(
+                "DELETE FROM commentaries WHERE commentary_id = ?",
+                (commentary_id,),
+            )
+        else:
+            sort_order = connection.execute(
+                "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM commentaries"
+            ).fetchone()[0]
+        metadata = data["metadata"]
+        connection.execute(
+            "INSERT INTO commentaries "
+            "(commentary_id, title, author, date_written, sort_order) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (
+                commentary_id,
+                metadata["title"],
+                metadata["author"],
+                metadata["date_written"],
+                sort_order,
+            ),
+        )
+        for book in data["books"]:
+            book_id = book["id"]
+            for name in (book.get("name"), book.get("commonName")):
+                if isinstance(name, str) and name:
+                    connection.execute(
+                        "INSERT OR IGNORE INTO commentary_books "
+                        "(commentary_id, book_id, normalized_name) "
+                        "VALUES (?, ?, ?)",
+                        (commentary_id, book_id, normalize_book_name(name)),
+                    )
+        for chapter_key, record in data["chapters"].items():
+            book_id, chapter_text = chapter_key.rsplit(" ", 1)
+            chapter = int(chapter_text)
+            entries = extract_entries(record.get("chapter", record))
+            connection.execute(
+                "INSERT INTO commentary_chapters "
+                "(commentary_id, book_id, chapter, entries) "
+                "VALUES (?, ?, ?, ?)",
+                (commentary_id, book_id, chapter, encode_payload(entries)),
+            )
+    else:
+        raise ValueError(f"Unexpected user archive location: {archive_path}")
+
+
+def append_user_archive_to_database(archive_path, data=None):
+    if data is None:
+        with gzip.open(archive_path, "rt", encoding="utf-8") as source_file:
+            data = json.load(source_file)
+
+    with closing(open_database()) as connection:
+        try:
+            connection.execute("BEGIN")
+            index_user_archive(connection, archive_path, data)
+            connection.execute(
+                "UPDATE metadata SET value = ? WHERE key = 'source_manifest'",
+                (source_manifest(),),
+            )
+            connection.commit()
+        except Exception:
+            connection.rollback()
+            raise
+
+
+def get_user_archive_path(directory, archive_id):
+    if (not archive_id or Path(archive_id).name != archive_id
+            or not archive_id.startswith("user-")
+            or not archive_id.endswith(".json.gz")):
+        abort(404, description="User-created content not found.")
+    archive_path = directory / archive_id
+    if not archive_path.is_file():
+        abort(404, description="User-created content not found.")
+    return archive_path
+
+
+def replace_user_archive(archive_path, data):
+    previous_archive = archive_path.read_bytes()
+    directory = archive_path.parent
+    with tempfile.NamedTemporaryFile(
+            prefix="user-archive-", suffix=".json.gz", dir=directory,
+            delete=False) as temporary_file:
+        temporary_path = Path(temporary_file.name)
+    try:
+        with gzip.open(temporary_path, "wt", encoding="utf-8") as output_file:
+            json.dump(data, output_file, ensure_ascii=False, separators=(",", ":"))
+        os.replace(temporary_path, archive_path)
+        try:
+            append_user_archive_to_database(archive_path, data)
+        except Exception:
+            with tempfile.NamedTemporaryFile(
+                    prefix="user-restore-", suffix=".json.gz", dir=directory,
+                    delete=False) as restore_file:
+                restore_path = Path(restore_file.name)
+                restore_file.write(previous_archive)
+            os.replace(restore_path, archive_path)
+            raise
+    finally:
+        temporary_path.unlink(missing_ok=True)
+
+
+def delete_user_archive(archive_path):
+    previous_archive = archive_path.read_bytes()
+    archive_path.unlink()
+    try:
+        with closing(open_database()) as connection:
+            connection.execute("BEGIN")
+            if archive_path.parent == SERMONS_DIR:
+                sermon_ids = [
+                    row["sermon_id"] for row in connection.execute(
+                        "SELECT sermon_id FROM sermons WHERE source_file = ?",
+                        (archive_path.name,),
+                    )
+                ]
+                for sermon_id in sermon_ids:
+                    connection.execute(
+                        "DELETE FROM sermon_references WHERE sermon_id = ?",
+                        (sermon_id,),
+                    )
+                connection.execute(
+                    "DELETE FROM sermons WHERE source_file = ?",
+                    (archive_path.name,),
+                )
+            else:
+                connection.execute(
+                    "DELETE FROM commentary_chapters WHERE commentary_id = ?",
+                    (archive_path.name,),
+                )
+                connection.execute(
+                    "DELETE FROM commentary_books WHERE commentary_id = ?",
+                    (archive_path.name,),
+                )
+                connection.execute(
+                    "DELETE FROM commentaries WHERE commentary_id = ?",
+                    (archive_path.name,),
+                )
+            connection.execute(
+                "UPDATE metadata SET value = ? WHERE key = 'source_manifest'",
+                (source_manifest(),),
+            )
+            connection.commit()
+    except Exception:
+        with tempfile.NamedTemporaryFile(
+                prefix="user-restore-", suffix=".json.gz",
+                dir=archive_path.parent, delete=False) as restore_file:
+            restore_path = Path(restore_file.name)
+            restore_file.write(previous_archive)
+        os.replace(restore_path, archive_path)
+        raise
+
+
+def build_user_sermon_archive(title, author, text, references, date_written=None):
+    date_written = date_written or date.today().isoformat()
+    return {
+        "metadata": {
+            "title": title,
+            "author": author,
+            "date_written": date_written,
+        },
+        "sermons": [{
+            "title": title,
+            "author": author,
+            "date_written": date_written,
+            "text": text,
+            "references": [
+                {
+                    "book": reference["book"],
+                    "chapter": reference["chapter"],
+                    "verse": reference["verse"],
+                }
+                for reference in references
+            ],
+        }],
+    }
+
+
+def build_user_commentary_archive(
+        title, author, text, references, date_written=None):
+    date_written = date_written or date.today().isoformat()
+    book_id = references[0]["book_id"]
+    book_name = references[0]["book"]
+    verses_by_chapter = {}
+    for reference in references:
+        verses_by_chapter.setdefault(reference["chapter"], []).append(
+            reference["verse"]
+        )
+    return {
+        "metadata": {
+            "title": title,
+            "author": author,
+            "date_written": date_written,
+        },
+        "books": [{
+            "id": book_id,
+            "name": book_name,
+            "commonName": book_name,
+        }],
+        "chapters": {
+            f"{book_id} {chapter}": {
+                "number": chapter,
+                "content": [{
+                    "type": "passage",
+                    "verses": sorted(set(verses)),
+                    "content": text,
+                }],
+            }
+            for chapter, verses in verses_by_chapter.items()
+        },
+    }
+
+
 ensure_database()
 
 
@@ -958,6 +1372,7 @@ def get_commentaries(book, chapter):
     return jsonify([
         {
             "id": row["commentary_id"],
+            "editable": row["commentary_id"].startswith("user-"),
             "title": row["title"],
             "author": row["author"],
             "date_written": row["date_written"],
@@ -975,8 +1390,8 @@ def get_sermons(book, chapter):
     normalized_name = normalize_book_name(book)
     with closing(open_database()) as connection:
         rows = connection.execute(
-            "SELECT s.sermon_id, s.title, s.author, s.date_written, s.text, "
-            "r.verse "
+            "SELECT s.sermon_id, s.source_file, s.title, s.author, "
+            "s.date_written, s.text, r.verse "
             "FROM sermon_references AS r "
             "JOIN sermons AS s ON s.sermon_id = r.sermon_id "
             "WHERE r.normalized_name = ? AND r.chapter = ? "
@@ -990,6 +1405,8 @@ def get_sermons(book, chapter):
         if sermon is None:
             sermon = {
                 "id": row["sermon_id"],
+                "archive_id": row["source_file"],
+                "editable": row["source_file"].startswith("user-"),
                 "title": row["title"],
                 "author": row["author"],
                 "date_written": row["date_written"],
@@ -999,6 +1416,196 @@ def get_sermons(book, chapter):
             sermons_by_id[row["sermon_id"]] = sermon
         sermon["verses"].append(row["verse"])
     return jsonify(list(sermons_by_id.values()))
+
+
+def references_to_text(references):
+    return "\n".join(
+        f"{reference['book']} {reference['chapter']}:{reference['verse']}"
+        for reference in references
+    )
+
+
+def extract_commentary_references(archive):
+    book_names = {
+        book["id"]: book.get("name") or book.get("commonName") or book["id"]
+        for book in archive.get("books", [])
+    }
+    references = []
+    chapters = archive.get("chapters", {})
+    if isinstance(chapters, dict):
+        records = (
+            (key.rsplit(" ", 1)[0], int(key.rsplit(" ", 1)[1]), value)
+            for key, value in chapters.items()
+            if " " in key and key.rsplit(" ", 1)[1].isdigit()
+        )
+    else:
+        records = (
+            (item.get("book_id"), item.get("chapter"), item.get("data", {}))
+            for item in chapters
+        )
+    for book_id, chapter, record in records:
+        chapter_data = record.get("chapter", record)
+        for item in chapter_data.get("content", []):
+            verses = item.get("verses")
+            if not isinstance(verses, list):
+                number = item.get("number")
+                verses = [number] if isinstance(number, int) else []
+            references.extend(
+                {
+                    "book": book_names.get(book_id, book_id),
+                    "chapter": chapter,
+                    "verse": verse,
+                }
+                for verse in verses
+                if isinstance(verse, int) and not isinstance(verse, bool)
+            )
+    return references
+
+
+def read_user_archive(archive_path):
+    with gzip.open(archive_path, "rt", encoding="utf-8") as source_file:
+        return json.load(source_file)
+
+
+@app.route("/api/user-sermons", methods=["POST"])
+def create_user_sermon():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400, description="Expected a JSON object.")
+    title = require_user_text(data, "title", "Title", 200)
+    author = require_user_text(data, "author", "Author", 120)
+    text = optional_user_text(data, "text", "Sermon Markdown", 100000)
+    try:
+        references = parse_user_references(data.get("references"))
+    except ValueError as error:
+        abort(400, description=str(error))
+
+    archive = build_user_sermon_archive(title, author, text, references)
+    with USER_ARCHIVE_LOCK:
+        ensure_database()
+        archive_path = write_user_archive(SERMONS_DIR, title, archive)
+        try:
+            append_user_archive_to_database(archive_path)
+        except Exception:
+            archive_path.unlink(missing_ok=True)
+            raise
+    return jsonify({"id": archive_path.name, "title": title}), 201
+
+
+@app.route(
+    "/api/user-sermons/<path:archive_id>",
+    methods=["GET", "PUT", "DELETE"],
+)
+def user_sermon_archive(archive_id):
+    archive_path = get_user_archive_path(SERMONS_DIR, archive_id)
+    if request.method == "GET":
+        archive = read_user_archive(archive_path)
+        sermon = archive["sermons"][0]
+        return jsonify({
+            "id": archive_path.name,
+            "title": sermon["title"],
+            "author": sermon["author"],
+            "text": sermon["text"],
+            "references": references_to_text(sermon["references"]),
+        })
+    if request.method == "DELETE":
+        with USER_ARCHIVE_LOCK:
+            delete_user_archive(archive_path)
+        return "", 204
+
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400, description="Expected a JSON object.")
+    title = require_user_text(data, "title", "Title", 200)
+    author = require_user_text(data, "author", "Author", 120)
+    text = optional_user_text(data, "text", "Sermon Markdown", 100000)
+    try:
+        references = parse_user_references(data.get("references"))
+    except ValueError as error:
+        abort(400, description=str(error))
+    with USER_ARCHIVE_LOCK:
+        archive = read_user_archive(archive_path)
+        date_written = archive["sermons"][0]["date_written"]
+        updated_archive = build_user_sermon_archive(
+            title, author, text, references, date_written
+        )
+        replace_user_archive(archive_path, updated_archive)
+    return jsonify({"id": archive_path.name, "title": title})
+
+
+@app.route("/api/user-commentaries", methods=["POST"])
+def create_user_commentary():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400, description="Expected a JSON object.")
+    title = require_user_text(data, "title", "Title", 200)
+    author = require_user_text(data, "author", "Author", 120)
+    text = optional_user_text(data, "text", "Commentary Markdown", 100000)
+    try:
+        references = parse_user_references(data.get("references"))
+    except ValueError as error:
+        abort(400, description=str(error))
+    if len({reference["book_id"] for reference in references}) != 1:
+        abort(400, description="Commentary references must all be in one Bible book.")
+
+    archive = build_user_commentary_archive(
+        title, author, text, references
+    )
+    with USER_ARCHIVE_LOCK:
+        ensure_database()
+        archive_path = write_user_archive(COMMENTARIES_DIR, title, archive)
+        try:
+            append_user_archive_to_database(archive_path)
+        except Exception:
+            archive_path.unlink(missing_ok=True)
+            raise
+    return jsonify({"id": archive_path.name, "title": title}), 201
+
+
+@app.route(
+    "/api/user-commentaries/<path:archive_id>",
+    methods=["GET", "PUT", "DELETE"],
+)
+def user_commentary_archive(archive_id):
+    archive_path = get_user_archive_path(COMMENTARIES_DIR, archive_id)
+    if request.method == "GET":
+        archive = read_user_archive(archive_path)
+        return jsonify({
+            "id": archive_path.name,
+            "title": archive["metadata"]["title"],
+            "author": archive["metadata"]["author"],
+            "text": archive["chapters"][
+                next(iter(archive["chapters"]))
+            ]["content"][0]["content"],
+            "references": references_to_text(
+                extract_commentary_references(archive)
+            ),
+        })
+    if request.method == "DELETE":
+        with USER_ARCHIVE_LOCK:
+            delete_user_archive(archive_path)
+        return "", 204
+
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400, description="Expected a JSON object.")
+    title = require_user_text(data, "title", "Title", 200)
+    author = require_user_text(data, "author", "Author", 120)
+    text = optional_user_text(data, "text", "Commentary Markdown", 100000)
+    try:
+        references = parse_user_references(data.get("references"))
+    except ValueError as error:
+        abort(400, description=str(error))
+    if len({reference["book_id"] for reference in references}) != 1:
+        abort(400, description="Commentary references must all be in one Bible book.")
+    with USER_ARCHIVE_LOCK:
+        archive = read_user_archive(archive_path)
+        updated_archive = build_user_commentary_archive(
+            title, author, text, references,
+            archive["metadata"]["date_written"],
+        )
+        replace_user_archive(archive_path, updated_archive)
+    return jsonify({"id": archive_path.name, "title": title})
 
 
 @app.route("/api/cross-reference-sources")

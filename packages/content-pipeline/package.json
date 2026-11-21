@@ -1,0 +1,20 @@
+{
+  "name": "@ossb/content-pipeline",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "bin": {
+    "ossb-content": "dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "manifest": "tsx src/cli.ts manifest"
+  },
+  "dependencies": {
+    "@ossb/domain": "*",
+    "@ossb/search": "*"
+  }
+}

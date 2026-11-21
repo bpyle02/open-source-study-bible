@@ -1,0 +1,37 @@
+{
+  "name": "open-source-study-bible",
+  "private": true,
+  "description": "Rebuild workspace for the Open Source Study Bible.",
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace @ossb/domain && npm run build --workspace @ossb/search && npm run build --workspace @ossb/content-pipeline && npm run build --workspace @ossb/api && npm run build --workspace @ossb/client",
+    "test": "npm run build && npm run test --workspace @ossb/domain && npm run test --workspace @ossb/search && npm run test --workspace @ossb/content-pipeline && npm run test --workspace @ossb/api && npm run test --workspace @ossb/client",
+    "test:postgres": "node -e \"if (!process.env.OSSB_TEST_POSTGRES_URL) { console.error('Set OSSB_TEST_POSTGRES_URL to a disposable PostgreSQL test database.'); process.exit(1); }\" && npm run build && vitest run packages/search/tests/postgres.integration.test.ts packages/api/tests/api.integration.test.ts",
+    "content:manifest": "npm run build && tsx packages/content-pipeline/src/cli.ts manifest",
+    "content:import-bible": "npm run build && tsx packages/content-pipeline/src/cli.ts import-bible",
+    "content:import-commentary": "npm run build && tsx packages/content-pipeline/src/cli.ts import-commentary",
+    "content:import-sermon": "npm run build && tsx packages/content-pipeline/src/cli.ts import-sermon",
+    "content:validate": "npm run build && tsx packages/content-pipeline/src/cli.ts validate",
+    "content:validate-public": "npm run build && tsx packages/content-pipeline/src/cli.ts validate-public",
+    "content:parity": "npm run build && tsx packages/content-pipeline/src/cli.ts parity",
+    "content:bundle": "npm run build && tsx packages/content-pipeline/src/cli.ts bundle",
+    "content:activate": "npm run build && tsx packages/content-pipeline/src/cli.ts activate-bundle",
+    "api:import-bundle": "npm run build && node packages/api/dist/cli.js import-bundle",
+    "api:serve": "npm run build && node packages/api/dist/cli.js serve",
+    "client:dev": "npm run dev --workspace @ossb/client",
+    "client:build": "npm run build --workspace @ossb/client"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/pg": "^8.23.1",
+    "pg": "^8.23.1",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.0"
+  },
+  "dependencies": {
+    "dotenv": "^18.0.10"
+  }
+}

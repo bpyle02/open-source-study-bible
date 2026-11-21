@@ -1,0 +1,382 @@
+openapi: 3.1.0
+info:
+  title: Open Source Study Bible Read API
+  version: 1.0.0
+  description: >
+    Versioned, read-only API for the active allowlisted public library bundle.
+    This M2 API does not expose user-authored content or account endpoints.
+servers:
+  - url: http://127.0.0.1:3000
+    description: Local development
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Check API and database availability
+      responses:
+        "200":
+          description: API can reach PostgreSQL.
+        "503":
+          description: Database unavailable or no bundle activated.
+  /api/v1/library:
+    get:
+      operationId: getLibrary
+      summary: Get the active bundle, public sources, and translations
+      responses:
+        "200":
+          description: Active public library catalog.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [bundle_id, bundle_schema_version, sources, translations]
+                properties:
+                  bundle_id:
+                    type: string
+                    pattern: "^[a-f0-9]{64}$"
+                  bundle_schema_version:
+                    type: integer
+                  activated_at:
+                    type: string
+                    format: date-time
+                  source_count:
+                    type: integer
+                  sources:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LibrarySource"
+                  translations:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Translation"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /api/v1/sources:
+    get:
+      operationId: listSources
+      summary: List public study sources and their attribution
+      responses:
+        "200":
+          description: Public allowlisted sources only.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sources]
+                properties:
+                  sources:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LibrarySource"
+  /api/v1/bibles/{translationId}/books:
+    get:
+      operationId: listBibleBooks
+      summary: List books and available chapters for a translation
+      parameters:
+        - $ref: "#/components/parameters/TranslationId"
+      responses:
+        "200":
+          description: Books in canonical order.
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/bibles/{translationId}/{bookId}/{chapter}:
+    get:
+      operationId: getBibleChapter
+      summary: Get one normalized Bible chapter
+      parameters:
+        - $ref: "#/components/parameters/TranslationId"
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+      responses:
+        "200":
+          description: Normalized chapter payload.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [translation_id, book_id, chapter, title, payload]
+                properties:
+                  translation_id:
+                    type: string
+                  book_id:
+                    type: string
+                  chapter:
+                    type: integer
+                  title:
+                    type: string
+                  payload:
+                    type: object
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/commentaries/{bookId}/{chapter}:
+    get:
+      operationId: getCommentaries
+      summary: Get public commentary entries for a chapter
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+      responses:
+        "200":
+          description: Commentary payloads with attribution metadata.
+  /api/v1/introductions/{bookId}:
+    get:
+      operationId: getBookIntroductions
+      summary: Get public book introductions
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+      responses:
+        "200":
+          description: Introductions and source attribution.
+  /api/v1/footnotes/{translationId}/{bookId}/{chapter}:
+    get:
+      operationId: getFootnotes
+      summary: Get translation footnotes for a chapter
+      parameters:
+        - $ref: "#/components/parameters/TranslationId"
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+      responses:
+        "200":
+          description: Footnotes and optional referenced verses.
+  /api/v1/cross-references/{bookId}/{chapter}:
+    get:
+      operationId: getCrossReferences
+      summary: Get cross-reference edges for a source chapter or verse
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+        - name: verse
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+        - name: sourceId
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 100
+        - name: after
+          in: query
+          description: Opaque keyset cursor returned by the previous page.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cross-reference page and optional continuation cursor.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CrossReferencePage"
+  /api/v1/cross-reference-notes/{bookId}/{chapter}:
+    get:
+      operationId: getCrossReferenceNotes
+      summary: Get public textual cross-reference notes
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+      responses:
+        "200":
+          description: Cross-reference notes and source attribution.
+  /api/v1/interlinear/{bookId}/{chapter}/{verse}:
+    get:
+      operationId: getInterlinearVerse
+      summary: Get interlinear words and Strong's numbers for a verse
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+        - name: verse
+          in: path
+          required: true
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Interlinear words, parsing, glosses, and Strong's codes.
+  /api/v1/sermons/{bookId}/{chapter}:
+    get:
+      operationId: getSermons
+      summary: Get public sermons associated with a chapter
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+        - $ref: "#/components/parameters/Chapter"
+      responses:
+        "200":
+          description: Public sermons and attribution. No sermon is currently on
+            the first-release allowlist.
+  /api/v1/search:
+    get:
+      operationId: searchLibrary
+      summary: Search public library content or route a reference/Strong's query
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 500
+        - name: kind
+          in: query
+          description: Repeat to filter to multiple document kinds.
+          schema:
+            type: array
+            items:
+              type: string
+              enum: [bible, commentary, sermon, footnote, cross-reference, interlinear, book-introduction]
+        - name: sourceId
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 20
+        - name: after
+          in: query
+          description: Opaque keyset cursor from the previous page of this same query and filter set.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Lexical, passage, or Strong's result set.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SearchPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+components:
+  parameters:
+    TranslationId:
+      name: translationId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: BSB
+    BookId:
+      name: bookId
+      in: path
+      required: true
+      schema:
+        type: string
+        example: GEN
+    Chapter:
+      name: chapter
+      in: path
+      required: true
+      schema:
+        type: integer
+        minimum: 1
+  responses:
+    BadRequest:
+      description: Invalid parameter or query.
+    NotFound:
+      description: Resource not found.
+    Unavailable:
+      description: No active library bundle or PostgreSQL is unavailable.
+  schemas:
+    Translation:
+      type: object
+      required: [id, title]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+    LibrarySource:
+      type: object
+      required: [id, kind, title, source_version, license_status, release_scope, provenance]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+        title:
+          type: string
+        author:
+          type: [string, "null"]
+        source_version:
+          type: string
+        license_status:
+          type: string
+        release_scope:
+          const: public
+        provenance:
+          type: string
+        license_url:
+          type: [string, "null"]
+        attribution:
+          type: [string, "null"]
+    CrossReferencePage:
+      type: object
+      required: [bookId, chapter, references, next]
+      properties:
+        bookId:
+          type: string
+        chapter:
+          type: integer
+        references:
+          type: array
+          items:
+            type: object
+            required: [source_id, source_book_id, source_chapter, source_verse, target_book_id, target_chapter, target_verse, target_label, votes]
+            properties:
+              id:
+                type: string
+              source_id:
+                type: string
+              source_book_id:
+                type: string
+              source_chapter:
+                type: integer
+              source_verse:
+                type: integer
+              target_book_id:
+                type: string
+              target_chapter:
+                type: integer
+              target_verse:
+                type: integer
+              target_end_book_id:
+                type: [string, "null"]
+              target_end_chapter:
+                type: [integer, "null"]
+              target_end_verse:
+                type: [integer, "null"]
+              target_label:
+                type: string
+              votes:
+                type: integer
+              attribution:
+                type: [string, "null"]
+        next:
+          type: [string, "null"]
+    SearchPage:
+      type: object
+      required: [type, results, next, hasMore]
+      properties:
+        type:
+          type: string
+          enum: [lexical, passage, strong-number]
+        results:
+          type: array
+          items:
+            type: object
+            additionalProperties: true
+        next:
+          type: [string, "null"]
+        hasMore:
+          type: boolean

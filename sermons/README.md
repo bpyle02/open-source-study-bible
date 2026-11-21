@@ -40,3 +40,15 @@ Each item in `sermons` represents one sermon and has this shape:
 
 The app discovers `*.json.gz` files in this directory and displays a sermon
 when a selected passage matches one of its references.
+
+## User-created sermons
+
+Use the **Create sermon** button beside the Sermons heading to save a Markdown
+sermon archive in this directory. The archive uses the same schema above, with
+one sermon record and one reference for each linked verse. References may be
+in different books or chapters; enter them as `Book Chapter:Verse` or
+`Book Chapter:StartVerse-EndVerse`. These `user-*.json.gz` files are local user
+data and are excluded from Git. The Markdown body may be left blank for an
+in-progress draft. User sermon cards include edit and delete controls; the
+inline editor remains open as you navigate passages and can preview rendered
+Markdown before saving.
