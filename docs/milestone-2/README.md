@@ -85,19 +85,27 @@ latency, concurrency, and import-downtime budgets are still needed.
 
 ## Local development
 
-Copy `.env.example` to `.env` and set `DATABASE_URL` to your PostgreSQL
-database. The import command uses the active verified bundle by default; an
-explicit bundle directory can be passed to `import-bundle`.
+The API does not start PostgreSQL. Start a PostgreSQL server first, then point
+`DATABASE_URL` at it.
 
 ```powershell
 cp .env.example .env
-# Edit .env to set DATABASE_URL
+# Edit .env to set DATABASE_URL to a reachable PostgreSQL database
+
+npm install
+npm run build
+npm run content:bundle
+npm run content:activate -- --bundle-id <bundle-id>
 npm run api:import-bundle
 npm run api:serve
 ```
 
-The API binds to `127.0.0.1:3000` by default. Set `HOST` and `PORT` to override
-for local integration testing. This is not a production deployment recipe.
+`api:import-bundle` imports the active verified bundle by default; you can pass
+an explicit bundle directory. It also creates the PostgreSQL schema/tables.
+`api:serve` does not create tables, so run the import first against the same
+`DATABASE_URL` the API uses. The API binds to `127.0.0.1:3000` by default. Set
+`HOST` and `PORT` to override for local integration testing. This is not a
+production deployment recipe.
 
 ## Owner decisions required before hosting or staging
 

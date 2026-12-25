@@ -13,8 +13,12 @@ export function indexNormalizedSource(
   source: SourceRecord,
   normalized: unknown,
   database: import("node:sqlite").DatabaseSync,
+  options: { allowLocalSources?: boolean } = {},
 ): number {
-  if (source.private || source.releaseScope !== "public") {
+  if (source.private || source.releaseScope === "private") {
+    throw new Error(`Private source data may not enter a bundle index: ${source.path}`);
+  }
+  if (source.releaseScope !== "public" && options.allowLocalSources !== true) {
     throw new Error(`Only allowlisted public source data may enter a public bundle index: ${source.path}`);
   }
 
@@ -57,7 +61,8 @@ function bibleDocuments(source: SourceRecord, bible: BibleTranslation): SearchDo
   for (const chapter of bible.chapters) {
     for (const block of chapter.blocks) {
       for (const verse of block.verses ?? []) {
-        const body = verse.segments.map((segment) => segment.text).join("").trim();
+        // Markers are visual note callers, not part of the searchable text.
+        const body = verse.segments.filter((segment) => !segment.marker).map((segment) => segment.text).join("").trim();
         if (!body) continue;
         documents.push(makeDocument({
           id: `bible:${bible.translationId}:${chapter.bookId}:${chapter.chapter}:${verse.number}`,
@@ -114,6 +119,25 @@ function commentaryDocuments(source: SourceRecord, commentary: CommentarySource)
       source,
       title: `${commentary.title} — ${introduction.bookId} introduction`,
       body: introduction.text,
+    }));
+  }
+  // Cross-reference-style commentary (TSKe) is served by the References tab,
+  // which reads `cross-reference-note:*` documents.
+  for (const [index, note] of (commentary.referenceNotes ?? []).entries()) {
+    if (!note.text.trim()) continue;
+    documents.push(makeDocument({
+      id: `cross-reference-note:${source.id}:${note.bookId}:${note.chapter}:${note.verse}:${index}`,
+      kind: "cross-reference",
+      source,
+      title: note.title,
+      body: note.text,
+      passages: [{
+        bookId: note.bookId,
+        startChapter: note.chapter,
+        startVerse: note.verse,
+        endChapter: note.chapter,
+        endVerse: note.endVerse ?? note.verse,
+      }],
     }));
   }
   return documents;

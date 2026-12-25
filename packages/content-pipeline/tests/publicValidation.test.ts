@@ -23,8 +23,8 @@ describe("allowlisted source validation", () => {
     const commentaryDirectory = path.join(root, "commentaries");
     await mkdirPath(bibleDirectory);
     await mkdirPath(commentaryDirectory);
-    await writeFile(path.join(bibleDirectory, "bsb_translation.json.gz"), gzipSync(JSON.stringify({
-      translation_id: "BSB",
+    await writeFile(path.join(bibleDirectory, "engwebp_translation.json.gz"), gzipSync(JSON.stringify({
+      translation_id: "ENGWEBP",
       books: [{ id: "GEN", name: "Genesis" }],
       chapters: [{
         book_id: "GEN",
@@ -44,8 +44,8 @@ describe("allowlisted source validation", () => {
     database.exec(`
       CREATE TABLE bible_books (translation_id TEXT);
       CREATE TABLE bible_chapters (translation_id TEXT);
-      INSERT INTO bible_books VALUES ('BSB');
-      INSERT INTO bible_chapters VALUES ('BSB');
+      INSERT INTO bible_books VALUES ('ENGWEBP');
+      INSERT INTO bible_chapters VALUES ('ENGWEBP');
     `);
     database.close();
 
@@ -56,7 +56,7 @@ describe("allowlisted source validation", () => {
       mismatches: 0,
       status: "pass",
     });
-    expect(report.sources.map((source) => source.sourceId)).toEqual(["bsb"]);
+    expect(report.sources.map((source) => source.sourceId)).toEqual(["engwebp"]);
   });
 });
 

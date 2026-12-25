@@ -1,4 +1,6 @@
 import { readJsonFile } from "./gzip.js";
+import { importEswordCommentary, isEswordModulePath } from "./esword.js";
+import type { FootnoteArchive } from "./footnote.js";
 import { normalizeBookName } from "@ossb/domain";
 
 export interface CommentaryEntry {
@@ -6,7 +8,7 @@ export interface CommentaryEntry {
   readonly verses: readonly number[];
   readonly text: string;
   readonly format: "markdown";
-  readonly kind: "verse" | "introduction" | "passage" | "unknown";
+  readonly kind: "verse" | "chapter" | "introduction" | "passage" | "unknown";
 }
 
 export interface CommentaryChapter {
@@ -23,6 +25,19 @@ export interface CommentarySource {
   readonly books: readonly { readonly id: string; readonly names: readonly string[] }[];
   readonly chapters: readonly CommentaryChapter[];
   readonly bookIntroductions: readonly { readonly bookId: string; readonly text: string }[];
+  /** Note-style rows (for example NET translator notes) are stored as footnotes. */
+  readonly footnotes?: FootnoteArchive;
+  /** Cross-reference-style entries (Treasury of Scripture Knowledge) for the References tab. */
+  readonly referenceNotes?: readonly CommentaryReferenceNote[];
+}
+
+export interface CommentaryReferenceNote {
+  readonly bookId: string;
+  readonly chapter: number;
+  readonly verse: number;
+  readonly endVerse: number | null;
+  readonly title: string;
+  readonly text: string;
 }
 
 interface RawMetadata {
@@ -32,6 +47,7 @@ interface RawMetadata {
 }
 
 export function importCommentaryArchive(filePath: string, sourceId: string): CommentarySource {
+  if (isEswordModulePath(filePath)) return importEswordCommentary(filePath, sourceId);
   const raw = readJsonFile(filePath) as {
     readonly metadata?: unknown;
     readonly books?: unknown;

@@ -5,12 +5,14 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { importBibleArchive } from "./bible.js";
 import { importCommentaryArchive } from "./commentary.js";
 import { importCrossReferenceArchive } from "./crossReference.js";
 import { importFootnoteArchive } from "./footnote.js";
 import { importInterlinearArchive } from "./interlinear.js";
 import { importSermonArchive } from "./sermon.js";
+import { importEswordHeadings, importEswordLexicon, isEswordModuleEncrypted, isEswordModulePath } from "./esword.js";
 import { buildManifest } from "./manifest.js";
 import { isReleaseAllowedSource, type SourceKind, type SourceRecord } from "./sources.js";
 import { indexNormalizedSource } from "./searchDocuments.js";
@@ -27,7 +29,7 @@ export interface BundleSource {
   readonly compressedBytes: number;
   readonly expandedBytes: number;
   readonly licenseStatus: SourceRecord["licenseStatus"];
-  readonly releaseScope: "public";
+  readonly releaseScope: SourceRecord["releaseScope"];
   readonly provenance: string;
   readonly licenseUrl: string | null;
   readonly attribution: string | null;
@@ -36,6 +38,8 @@ export interface BundleSource {
 export interface BundleManifest {
   readonly bundleSchemaVersion: typeof BUNDLE_SCHEMA_VERSION;
   readonly bundleId: string;
+  /** Absent means the legacy/public distribution; local bundles are marked explicitly. */
+  readonly distribution?: "public" | "local";
   readonly generatedAt: string;
   readonly sources: readonly BundleSource[];
   readonly artifacts: readonly BundleArtifact[];
@@ -62,16 +66,50 @@ const NORMALIZERS: Readonly<Partial<Record<SourceKind, Normalizer>>> = {
   "cross-reference": (_source, filePath) => importCrossReferenceArchive(filePath),
   footnote: (_source, filePath) => importFootnoteArchive(filePath),
   interlinear: (_source, filePath) => importInterlinearArchive(filePath),
+  lexicon: (source, filePath) => importEswordLexicon(filePath, source.id),
+  headings: (_source, filePath) => importEswordHeadings(filePath),
 };
 
 export async function buildPublicBundle(root: string, outputRoot: string): Promise<BundleManifest> {
+  return buildBundle(root, outputRoot, {
+    distribution: "public",
+    selectSource: (source) => isReleaseAllowedSource(source.id) && source.releaseScope === "public" && !source.private,
+    onRejected: (source, reason) => {
+      throw new Error(`Cannot build a public bundle from ${source.path}: ${reason}`);
+    },
+    emptyMessage: "No allowlisted public sources were found; refusing to create an empty bundle.",
+  });
+}
+
+/**
+ * Build a bundle for local reading only. Unknown or local-only sources are
+ * included when they can be normalized; encrypted modules are skipped with a
+ * reason. The manifest is marked `distribution: "local"` so the API refuses to
+ * import it without an explicit local-import flag.
+ */
+export async function buildLocalBundle(
+  root: string,
+  outputRoot: string,
+  options: { onSkip?: (source: SourceRecord, reason: string) => void } = {},
+): Promise<BundleManifest> {
+  return buildBundle(root, outputRoot, {
+    distribution: "local",
+    selectSource: (source) => !source.private && source.releaseScope !== "private" && NORMALIZERS[source.kind] !== undefined,
+    onRejected: (source, reason) => options.onSkip?.(source, reason),
+    emptyMessage: "No readable local sources were found; refusing to create an empty bundle.",
+  });
+}
+
+interface BuildBundleOptions {
+  readonly distribution: "public" | "local";
+  readonly selectSource: (source: SourceRecord) => boolean;
+  readonly onRejected: (source: SourceRecord, reason: string) => void;
+  readonly emptyMessage: string;
+}
+
+async function buildBundle(root: string, outputRoot: string, options: BuildBundleOptions): Promise<BundleManifest> {
   const manifest = await buildManifest(root, { includeHashesAndSizes: true });
-  const publicSources = manifest.sources.filter(
-    (source) => isReleaseAllowedSource(source.id) && source.releaseScope === "public" && !source.private,
-  );
-  if (publicSources.length === 0) {
-    throw new Error("No allowlisted public sources were found; refusing to create an empty bundle.");
-  }
+  const selected = manifest.sources.filter(options.selectSource);
 
   await mkdir(outputRoot, { recursive: true });
   const stagingPath = await mkdtemp(path.join(outputRoot, ".bundle-staging-"));
@@ -87,32 +125,59 @@ export async function buildPublicBundle(root: string, outputRoot: string): Promi
 
     const bundleSources: BundleSource[] = [];
     const usedPaths = new Set<string>();
-    for (const source of publicSources) {
+    for (const source of selected) {
       const normalize = NORMALIZERS[source.kind];
       if (!normalize) {
-        throw new Error(`No bundle importer is registered for public source kind "${source.kind}" (${source.path}).`);
+        options.onRejected(source, `no importer is registered for source kind "${source.kind}"`);
+        continue;
       }
       if (source.sha256 === null || source.expandedBytes === null) {
-        throw new Error(`Source hash/size is missing for public source ${source.path}.`);
+        options.onRejected(source, "source hash/size is missing");
+        continue;
+      }
+      const absolutePath = path.join(root, source.path);
+      if (isEswordModulePath(absolutePath) && isEswordModuleEncrypted(absolutePath)) {
+        options.onRejected(source, "encrypted/premium e-Sword module");
+        continue;
       }
       const relativePath = `content/${source.kind}/${safeFileName(source.id)}.json`;
       if (usedPaths.has(relativePath)) {
-        throw new Error(`Multiple public sources map to the same bundle path: ${relativePath}`);
+        options.onRejected(source, `source maps to the same bundle path as another source: ${relativePath}`);
+        continue;
+      }
+
+      let value: unknown;
+      let content: string | null = null;
+      try {
+        // Reuse a previously normalized copy of the same source bytes. This is
+        // what makes a rebuild after adding one module cheap: unchanged
+        // modules are not parsed again.
+        const cached = await readNormalizedCache(outputRoot, source.sha256);
+        if (cached) {
+          content = cached;
+          value = JSON.parse(cached) as unknown;
+        } else {
+          // Import, normalize, and serialize one archive at a time so large
+          // source collections do not accumulate in memory.
+          value = normalize(source, absolutePath);
+        }
+      } catch (error) {
+        options.onRejected(source, error instanceof Error ? error.message : String(error));
+        continue;
       }
       usedPaths.add(relativePath);
-
-      // Import, normalize, and serialize one archive at a time so large source
-      // collections do not accumulate in memory.
-      const value = normalize(source, path.join(root, source.path));
       try {
-        indexNormalizedSource(source, value, database);
+        indexNormalizedSource(source, value, database, { allowLocalSources: options.distribution === "local" });
       } catch (error) {
         throw new Error(
           `Failed to build the search index for ${source.path}: ${error instanceof Error ? error.message : String(error)}`,
           { cause: error },
         );
       }
-      const content = `${canonicalJson(value)}\n`;
+      if (content === null) {
+        content = `${canonicalJson(value)}\n`;
+        await writeNormalizedCache(outputRoot, source.sha256, content);
+      }
       const contentSha256 = sha256(content);
       const destination = path.join(stagingPath, ...relativePath.split("/"));
       await mkdir(path.dirname(destination), { recursive: true });
@@ -126,13 +191,14 @@ export async function buildPublicBundle(root: string, outputRoot: string): Promi
         compressedBytes: source.compressedBytes,
         expandedBytes: source.expandedBytes,
         licenseStatus: source.licenseStatus,
-        releaseScope: "public",
+        releaseScope: source.releaseScope,
         provenance: source.provenance,
         licenseUrl: source.licenseUrl,
         attribution: source.attribution,
       });
     }
 
+    if (bundleSources.length === 0) throw new Error(options.emptyMessage);
     bundleSources.sort((left, right) => left.path.localeCompare(right.path));
     database.close();
     database = null;
@@ -141,14 +207,24 @@ export async function buildPublicBundle(root: string, outputRoot: string): Promi
       sha256: await sha256File(libraryPath),
       bytes: (await stat(libraryPath)).size,
     }];
-    const bundleId = sha256(canonicalJson({
+    const identity: {
+      bundleSchemaVersion: typeof BUNDLE_SCHEMA_VERSION;
+      distribution?: "public" | "local";
+      sources: readonly BundleSource[];
+      artifacts: readonly BundleArtifact[];
+    } = {
       bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
       sources: bundleSources,
       artifacts,
-    }));
+    };
+    // Preserve the existing public bundle IDs; local bundles include their
+    // distribution in the identity so they cannot collide with public bundles.
+    if (options.distribution === "local") identity.distribution = "local";
+    const bundleId = sha256(canonicalJson(identity));
     const bundleManifest: BundleManifest = {
       bundleSchemaVersion: BUNDLE_SCHEMA_VERSION,
       bundleId,
+      ...(options.distribution === "local" ? { distribution: "local" as const } : {}),
       generatedAt: new Date().toISOString(),
       sources: bundleSources,
       artifacts,
@@ -178,22 +254,29 @@ export async function buildPublicBundle(root: string, outputRoot: string): Promi
 export async function verifyBundle(bundleDirectory: string): Promise<BundleManifest> {
   const manifestPath = path.join(bundleDirectory, "bundle.manifest.json");
   const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as BundleManifest;
+  const distribution = manifest.distribution ?? "public";
   if (
     manifest.bundleSchemaVersion !== BUNDLE_SCHEMA_VERSION ||
     !/^[a-f0-9]{64}$/.test(manifest.bundleId) ||
+    (distribution !== "public" && distribution !== "local") ||
     !Array.isArray(manifest.sources) ||
     !Array.isArray(manifest.artifacts)
   ) {
     throw new Error(`Invalid bundle manifest: ${manifestPath}`);
   }
 
-  const expectedId = sha256(
-    canonicalJson({
-      bundleSchemaVersion: manifest.bundleSchemaVersion,
-      sources: manifest.sources,
-      artifacts: manifest.artifacts,
-    }),
-  );
+  const identity: {
+    bundleSchemaVersion: typeof BUNDLE_SCHEMA_VERSION;
+    distribution?: "public" | "local";
+    sources: readonly BundleSource[];
+    artifacts: readonly BundleArtifact[];
+  } = {
+    bundleSchemaVersion: manifest.bundleSchemaVersion,
+    sources: manifest.sources,
+    artifacts: manifest.artifacts,
+  };
+  if (distribution === "local") identity.distribution = "local";
+  const expectedId = sha256(canonicalJson(identity));
   if (expectedId !== manifest.bundleId) {
     throw new Error(`Bundle manifest hash does not match its bundle ID: ${manifestPath}`);
   }
@@ -202,14 +285,16 @@ export async function verifyBundle(bundleDirectory: string): Promise<BundleManif
   const bundleSources = manifest.sources as readonly BundleSource[];
   for (const source of bundleSources) {
     if (
-      !isReleaseAllowedSource(source.id) ||
-      source.releaseScope !== "public" ||
       source.kind === "markup" ||
       source.kind === "user-content" ||
+      source.releaseScope === "private" ||
       source.path.startsWith("/") ||
       source.path.includes("\\") ||
       source.path.split("/").some((part) => part === ".." || part === "")) {
-      throw new Error(`Unsafe or non-public bundle entry: ${source.path}`);
+      throw new Error(`Unsafe bundle entry: ${source.path}`);
+    }
+    if (distribution === "public" && (!isReleaseAllowedSource(source.id) || source.releaseScope !== "public")) {
+      throw new Error(`Non-public bundle entry in public distribution: ${source.path}`);
     }
     const absolutePath = path.resolve(root, ...source.path.split("/"));
     if (!absolutePath.startsWith(`${root}${path.sep}`)) {
@@ -306,6 +391,33 @@ async function exists(filePath: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+// Bump when normalization output changes so old cache entries are ignored.
+const NORMALIZED_CACHE_VERSION = 1;
+
+function normalizedCachePath(outputRoot: string, sourceSha256: string): string {
+  return path.join(
+    outputRoot,
+    ".cache",
+    "normalized",
+    `${NORMALIZED_CACHE_VERSION}-${sourceSha256}.json.gz`,
+  );
+}
+
+async function readNormalizedCache(outputRoot: string, sourceSha256: string): Promise<string | null> {
+  try {
+    const compressed = await readFile(normalizedCachePath(outputRoot, sourceSha256));
+    return gunzipSync(compressed).toString("utf8");
+  } catch {
+    return null;
+  }
+}
+
+async function writeNormalizedCache(outputRoot: string, sourceSha256: string, content: string): Promise<void> {
+  const target = normalizedCachePath(outputRoot, sourceSha256);
+  await mkdir(path.dirname(target), { recursive: true });
+  await writeFile(target, gzipSync(content));
 }
 
 function safeFileName(value: string): string {

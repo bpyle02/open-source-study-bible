@@ -11,6 +11,7 @@ const CACHEABLE_API_PATHS = [
   /^\/api\/v1\/cross-references\/[^/]+\/\d+/,
   /^\/api\/v1\/cross-reference-notes\/[^/]+\/\d+$/,
   /^\/api\/v1\/interlinear\/[^/]+\/\d+\/\d+$/,
+  /^\/api\/v1\/lexicon\/[HG]\d+$/,
   /^\/api\/v1\/sermons\/[^/]+\/\d+$/,
 ];
 

@@ -1,0 +1,84 @@
+name: open-source-study-bible
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ossb}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ossb}
+      POSTGRES_DB: ${POSTGRES_DB:-study_bible}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # Host access is optional and on 5433 so it cannot clash with a local
+    # PostgreSQL already listening on 5432.
+    ports:
+      - "${OSSB_DB_PORT:-5433}:5432"
+    restart: unless-stopped
+
+  # One-shot import of the active bundle into PostgreSQL. Runs before the API
+  # starts and skips quickly when the same bundle is already loaded; the bundle
+  # directory is mounted read-only from the host.
+  import:
+    build:
+      context: .
+      target: api
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-ossb}:${POSTGRES_PASSWORD:-ossb}@db:5432/${POSTGRES_DB:-study_bible}
+      OSSB_BUNDLE_ROOT: /app/content-output/bundles
+      OSSB_ESWORD_DIR: /app/esword
+    volumes:
+      # Readable modules come from esword/; the bundle and its normalized
+      # cache are written back to content-output/ so restarts are incremental.
+      - ./esword:/app/esword:ro
+      - ./content-output:/app/content-output
+    command: ["/usr/local/bin/import-bundle.sh"]
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: api
+    depends_on:
+      import:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-ossb}:${POSTGRES_PASSWORD:-ossb}@db:5432/${POSTGRES_DB:-study_bible}
+      OSSB_ESWORD_DIR: /app/esword
+      HOST: 0.0.0.0
+      PORT: 3000
+    volumes:
+      - ./esword:/app/esword:ro
+    ports:
+      - "${OSSB_API_PORT:-3100}:3000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  client:
+    build:
+      context: .
+      target: client
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${OSSB_CLIENT_PORT:-5173}:80"
+    restart: unless-stopped
+
+volumes:
+  db-data:

@@ -1,10 +1,25 @@
 import { readJsonFile } from "./gzip.js";
+import { importEswordBible, isEswordModulePath } from "./esword.js";
 import { normalizeBookName } from "@ossb/domain";
+
+/** Original-language data attached to one English interlinear word. */
+export interface BibleWord {
+  readonly text: string;
+  readonly original: string | null;
+  readonly transliteration: string | null;
+  readonly strongs: readonly string[];
+  readonly morphology: string | null;
+}
 
 export interface BibleSegment {
   readonly text: string;
   readonly red: boolean;
   readonly bold: boolean;
+  readonly italic?: boolean;
+  /** Footnote/reference marker; `text` is the label shown in the passage. */
+  readonly marker?: "note" | "reference" | null;
+  /** Present when this segment is an interlinear word. */
+  readonly word?: BibleWord | null;
 }
 
 export interface BibleVerse {
@@ -49,6 +64,7 @@ interface RawBook {
 }
 
 export function importBibleArchive(filePath: string): BibleTranslation {
+  if (isEswordModulePath(filePath)) return importEswordBible(filePath);
   const raw = readJsonFile(filePath) as {
     readonly translation_id?: unknown;
     readonly books?: unknown;

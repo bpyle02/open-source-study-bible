@@ -2,12 +2,12 @@ import { gzipSync } from "node:zlib";
 import { randomUUID } from "node:crypto";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { buildPublicBundle } from "@ossb/content-pipeline";
+import { buildLocalBundle } from "@ossb/content-pipeline";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { buildApiServer, postgresPoolAdapter } from "../src/server.js";
-import { importPublicBundleToPostgres } from "../src/importer.js";
+import { importBundleToPostgres } from "../src/importer.js";
 
 const connectionString = process.env.OSSB_TEST_POSTGRES_URL;
 const schemaName = `ossb_api_${randomUUID().replaceAll("-", "")}`;
@@ -133,26 +133,40 @@ describe.skipIf(!connectionString)("Fastify read API with PostgreSQL", () => {
       })),
     );
 
-    const bundle = await buildPublicBundle(sourceRoot, bundleRoot);
+    // A local bundle is used here because these fixture source IDs are not all
+    // on the public allowlist. Local import requires an explicit opt-in, which
+    // also exercises the incremental import path with every source kind.
+    const bundle = await buildLocalBundle(sourceRoot, bundleRoot);
     bundleId = bundle.bundleId;
-    const importResult = await importPublicBundleToPostgres(
+    const importResult = await importBundleToPostgres(
       pool,
       path.join(bundleRoot, bundle.bundleId),
+      { allowLocalSources: true },
     );
     expect(importResult).toMatchObject({
       bundleId,
+      distribution: "local",
       importedSources: 5,
+      changedSources: 5,
+      removedSources: 0,
       searchDocuments: 5,
       bibleChapters: 1,
       commentaryChapters: 1,
       interlinearWords: 2,
       crossReferences: 2,
     });
-    const repeatedImport = await importPublicBundleToPostgres(
+    const repeatedImport = await importBundleToPostgres(
       pool,
       path.join(bundleRoot, bundle.bundleId),
+      { allowLocalSources: true },
     );
-    expect(repeatedImport).toMatchObject({ bundleId, searchDocuments: 5, bibleChapters: 1 });
+    expect(repeatedImport).toMatchObject({
+      bundleId,
+      changedSources: 0,
+      removedSources: 0,
+      searchDocuments: 0,
+      bibleChapters: 0,
+    });
     app = buildApiServer({ database: postgresPoolAdapter(pool) });
   }, 30_000);
 
@@ -192,7 +206,15 @@ describe.skipIf(!connectionString)("Fastify read API with PostgreSQL", () => {
       "bsb-footnotes",
       "bsb-interlinear",
     ]);
-    expect(libraryBody.sources.every((source: { release_scope: string }) => source.release_scope === "public")).toBe(true);
+    // Local imports expose non-public sources too; the public gate itself is
+    // covered by the content-pipeline bundle tests.
+    expect(libraryBody.sources.map((source: { release_scope: string }) => source.release_scope)).toEqual([
+      "unresolved",
+      "local-only",
+      "public",
+      "unresolved",
+      "unresolved",
+    ]);
 
     const books = await app!.inject({ method: "GET", url: "/api/v1/bibles/bsb/books" });
     expect(books.json()).toMatchObject({

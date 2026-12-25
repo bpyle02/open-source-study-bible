@@ -48,7 +48,11 @@ describe("PostgreSQL search adapter", () => {
     expect(results).toMatchObject([{ documentId: "doc-1", score: 0.42 }]);
     expect(queries[0]?.sql).toContain("websearch_to_tsquery");
     expect(queries[0]?.sql).toContain("d.owner_id IS NULL OR d.owner_id = $2");
-    expect(queries[0]?.sql).toContain("ts_rank_cd(d.search_vector, parsed.terms, 32) <");
+    expect(queries[0]?.sql).toContain("pg_column_size(d.search_vector)");
+    expect(queries[0]?.sql).toContain("d.id > $6");
+    // Snippets only: search must never transfer whole commentary bodies.
+    expect(queries[0]?.sql).toContain("left(d.body, 320) AS snippet");
+    expect(queries[0]?.sql).not.toMatch(/^\s*d\.body,\s*$/m);
     expect(queries[0]?.values).toEqual([
       '"in the beginning"',
       "owner",

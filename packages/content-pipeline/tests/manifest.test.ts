@@ -41,10 +41,13 @@ describe("buildManifest", () => {
     ]);
 
     const bsb = manifest.sources.find((source) => source.id === "bsb");
-    expect(bsb?.releaseScope).toBe("public");
+    expect(bsb?.releaseScope).toBe("unresolved");
     expect(bsb?.licenseStatus).toBe("verified-public-domain");
     expect(bsb?.sha256).toHaveLength(64);
     expect(bsb?.expandedBytes).toBeGreaterThan(0);
+
+    const engwebp = manifest.sources.find((source) => source.id === "engwebp");
+    expect(engwebp?.releaseScope).toBe("public");
 
     const guzik = manifest.sources.find((source) => source.id === "guzik");
     expect(guzik?.releaseScope).toBe("local-only");
@@ -65,8 +68,8 @@ describe("buildManifest", () => {
 
     const manifest = await buildManifest(root, { includeHashesAndSizes: false });
     expect(manifest.sources.map((source) => [source.id, source.licenseStatus, source.releaseScope])).toEqual([
-      ["bsb-footnotes", "verified-public-domain", "public"],
-      ["bsb-interlinear", "verified-public-domain", "public"],
+      ["bsb-footnotes", "verified-public-domain", "unresolved"],
+      ["bsb-interlinear", "verified-public-domain", "unresolved"],
     ]);
   });
 });

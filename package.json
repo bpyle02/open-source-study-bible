@@ -17,8 +17,11 @@
     "content:validate-public": "npm run build && tsx packages/content-pipeline/src/cli.ts validate-public",
     "content:parity": "npm run build && tsx packages/content-pipeline/src/cli.ts parity",
     "content:bundle": "npm run build && tsx packages/content-pipeline/src/cli.ts bundle",
+    "content:local-bundle": "npm run build && tsx packages/content-pipeline/src/cli.ts bundle --local",
+    "content:import-esword-modules": "npm run build && tsx packages/content-pipeline/src/cli.ts import-esword-modules",
     "content:activate": "npm run build && tsx packages/content-pipeline/src/cli.ts activate-bundle",
     "api:import-bundle": "npm run build && node packages/api/dist/cli.js import-bundle",
+    "api:import-local-bundle": "npm run build && node packages/api/dist/cli.js import-bundle --allow-local",
     "api:serve": "npm run build && node packages/api/dist/cli.js serve",
     "client:dev": "npm run dev --workspace @ossb/client",
     "client:build": "npm run build --workspace @ossb/client"

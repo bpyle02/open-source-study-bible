@@ -4,7 +4,7 @@ export interface LibrarySource {
   readonly title: string;
   readonly author: string | null;
   readonly license_status: string;
-  readonly release_scope: "public";
+  readonly release_scope: "public" | "local-only" | "unresolved";
   readonly attribution: string | null;
 }
 
@@ -20,10 +20,21 @@ export interface BibleBook {
   readonly chapters: readonly number[];
 }
 
+export interface BibleWord {
+  readonly text: string;
+  readonly original: string | null;
+  readonly transliteration: string | null;
+  readonly strongs: readonly string[];
+  readonly morphology: string | null;
+}
+
 export interface BibleSegment {
   readonly text: string;
   readonly red: boolean;
   readonly bold: boolean;
+  readonly italic?: boolean;
+  readonly marker?: "note" | "reference" | null;
+  readonly word?: BibleWord | null;
 }
 
 export interface BibleVerse {
@@ -59,7 +70,16 @@ export interface CommentaryEntry {
   readonly verse: number | null;
   readonly verses: readonly number[];
   readonly text: string;
-  readonly kind: "verse" | "introduction" | "passage" | "unknown";
+  readonly kind: "verse" | "chapter" | "introduction" | "passage" | "unknown";
+}
+
+export interface BookIntroductionResult {
+  readonly source_id: string;
+  readonly title: string;
+  readonly author: string;
+  readonly book_id: string;
+  readonly body: string;
+  readonly attribution: string | null;
 }
 
 export interface CommentaryResult {
@@ -74,6 +94,7 @@ export interface CommentaryResult {
 
 export interface FootnoteResult {
   readonly id: string;
+  readonly note_id: number | null;
   readonly caller: string;
   readonly body: string;
   readonly reference_chapter: number | null;
@@ -108,6 +129,95 @@ export interface InterlinearWord {
   readonly parsing_full: string | null;
   readonly gloss: string | null;
   readonly strongs: readonly string[];
+}
+
+export interface LexiconEntry {
+  readonly source_id: string;
+  readonly title: string;
+  readonly code: string;
+  readonly definition: string;
+}
+
+export interface LexiconResponse {
+  readonly code: string;
+  readonly entries: readonly LexiconEntry[];
+}
+
+export interface ActiveSourceSummary {
+  readonly id: string;
+  readonly kind: string;
+  readonly title: string;
+  readonly author: string | null;
+  readonly licenseStatus: string;
+  readonly releaseScope: string;
+  readonly provenance: string;
+  readonly attribution: string | null;
+}
+
+export interface EswordModuleSummary {
+  readonly fileName: string;
+  readonly sourceId: string;
+  readonly extension: string;
+  readonly kind: string;
+  readonly formatLabel: string;
+  readonly sizeBytes: number;
+  readonly title: string;
+  readonly abbreviation: string | null;
+  readonly sqliteAvailable: boolean;
+  readonly encrypted: boolean;
+  readonly supported: boolean;
+  readonly status: "active" | "inactive";
+  readonly inactiveCategory: string | null;
+  readonly inactiveReason: string | null;
+  readonly supersededBy: string | null;
+  readonly activeSource: ActiveSourceSummary | null;
+}
+
+export interface EswordModuleListResponse {
+  readonly directoryExists: boolean;
+  readonly activeBundleId: string | null;
+  readonly distribution: "public" | "local" | null;
+  readonly modules: readonly EswordModuleSummary[];
+}
+
+export interface SqliteColumnSchema {
+  readonly cid: number;
+  readonly name: string;
+  readonly declaredType: string;
+  readonly storageKind: string | null;
+  readonly notNull: boolean;
+  readonly defaultValue: string | null;
+  readonly primaryKey: boolean;
+}
+
+export interface SqliteIndexSchema {
+  readonly name: string;
+  readonly unique: boolean;
+  readonly sql: string | null;
+}
+
+export interface SqliteTableSchema {
+  readonly name: string;
+  readonly rowCount: number;
+  readonly sql: string | null;
+  readonly columns: readonly SqliteColumnSchema[];
+  readonly indexes: readonly SqliteIndexSchema[];
+  readonly sampleRows: readonly Readonly<Record<string, string | number | null>>[];
+}
+
+export interface EswordModuleDetail extends EswordModuleSummary {
+  readonly sqliteInfo: {
+    readonly pageSize: number;
+    readonly pageCount: number;
+    readonly encoding: string;
+    readonly userVersion: number;
+    readonly applicationId: number;
+  } | null;
+  readonly details: Readonly<Record<string, string | number | null>>;
+  readonly informationMarkdown: string | null;
+  readonly importedCounts: Readonly<Record<string, number>> | null;
+  readonly tables: readonly SqliteTableSchema[];
+  readonly schemaSql: string | null;
 }
 
 export interface SermonResult {

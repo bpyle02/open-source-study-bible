@@ -1,21 +1,45 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import ReactMarkdown from "react-markdown";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { BookOpen, ChevronLeft, ChevronRight, Download, NotebookPen, PanelRight, Search, Settings, Wifi, WifiOff, X } from "lucide-react";
 import {
   apiGet,
-  searchUrl,
   type BibleBook,
   type BibleChapterResponse,
+  type BibleSegment,
+  type BibleWord,
+  type BookIntroductionResult,
   type CommentaryResult,
   type CrossReferenceNote,
   type CrossReferenceResult,
   type FootnoteResult,
-  type InterlinearWord,
   type LibrarySource,
   type SearchPage,
   type SearchResult,
-  type SermonResult,
   type Translation,
 } from "./api.js";
+import { CommentaryPanel, searchResultTitle } from "./components/study-panels.js";
+import { PassageReader, type BibleLayout, type InterlinearMode, type VerseMarkers } from "./components/passage-reader.js";
+import { SettingsDialog } from "./components/settings-dialog.js";
+import { ModuleManager } from "./components/module-manager.js";
+import { VersePopup } from "./components/verse-popup.js";
+import { NotesPanel, type NotesMode } from "./components/notes-panel.js";
+import { loadNotes, noteKey, saveNotes, setNoteBody, type NoteMap, type NoteScope } from "./lib/notes.js";
+import { setLexiconSources } from "./lib/lexicon.js";
+import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Skeleton } from "@/components/ui/skeleton";
+import { entryMatchesScopes, type CommentaryScope } from "./lib/commentary.js";
+import { cn } from "@/lib/utils";
 
 interface LibraryResponse {
   readonly bundle_id: string;
@@ -29,31 +53,55 @@ interface BooksResponse {
 
 interface PassageStudies {
   readonly commentaries: readonly CommentaryResult[];
+  readonly introductions: readonly BookIntroductionResult[];
   readonly references: readonly CrossReferenceResult[];
   readonly referenceNotes: readonly CrossReferenceNote[];
   readonly footnotes: readonly FootnoteResult[];
-  readonly sermons: readonly SermonResult[];
-  readonly interlinear: readonly InterlinearWord[];
 }
-
-type StudyTab = "commentary" | "references" | "footnotes" | "interlinear" | "sermons";
 
 const EMPTY_STUDIES: PassageStudies = {
   commentaries: [],
+  introductions: [],
   references: [],
   referenceNotes: [],
   footnotes: [],
-  sermons: [],
-  interlinear: [],
 };
 
-const STUDY_TABS: readonly { readonly id: StudyTab; readonly label: string }[] = [
-  { id: "commentary", label: "Commentary" },
-  { id: "references", label: "References" },
-  { id: "footnotes", label: "Footnotes" },
-  { id: "interlinear", label: "Interlinear" },
-  { id: "sermons", label: "Sermons" },
-];
+const SETTINGS_KEY = "ossb-settings-v1";
+
+function loadInterlinearMode(): InterlinearMode {
+  try {
+    const settings = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as { interlinearMode?: unknown };
+    return settings.interlinearMode === "inline" ? "inline" : "tap";
+  } catch {
+    return "tap";
+  }
+}
+
+function loadBibleLayout(): BibleLayout {
+  try {
+    const settings = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as { bibleLayout?: unknown };
+    return settings.bibleLayout === "verse" ? "verse" : "paragraph";
+  } catch {
+    return "paragraph";
+  }
+}
+
+function segmentsForVerse(passage: BibleChapterResponse | null, verse: number): readonly BibleSegment[] {
+  for (const block of passage?.payload.blocks ?? []) {
+    for (const candidate of block.verses ?? []) {
+      if (candidate.number === verse) return candidate.segments;
+    }
+  }
+  return [];
+}
+
+// Desktop split view starts at 900px; below that each section fills the screen.
+const SECTION_FULL_SCREEN = "max-[899px]:-mx-3 max-[899px]:min-h-dvh max-[899px]:rounded-none max-[899px]:border-0 max-[899px]:shadow-none sm:max-[899px]:-mx-4";
+const READER_SHARE_DEFAULT = 62;
+const BOTH_PANES_MAX_SHARE = 50;
+const READER_SHARE_RANGE = { min: 30, max: 75 } as const;
+const PANEL_CARD = "flex min-h-0 min-w-0 flex-col rounded-2xl border border-border/80 bg-card p-5 shadow-sm sm:p-7 min-[900px]:overflow-hidden";
 
 interface DeferredInstallPrompt extends Event {
   prompt(): Promise<void>;
@@ -73,8 +121,36 @@ export function App() {
   const [studies, setStudies] = useState<PassageStudies>(EMPTY_STUDIES);
   const [studyError, setStudyError] = useState<string | null>(null);
   const [loadingStudies, setLoadingStudies] = useState(false);
-  const [activeTab, setActiveTab] = useState<StudyTab>("commentary");
+  const [commentaryScope, setCommentaryScope] = useState<CommentaryScope>("chapter");
+  const [interlinearMode, setInterlinearMode] = useState<InterlinearMode>(loadInterlinearMode);
+  const [bibleLayout, setBibleLayout] = useState<BibleLayout>(loadBibleLayout);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [modulesOpen, setModulesOpen] = useState(false);
+  const [versePopup, setVersePopup] = useState<number | null>(null);
+  const [focusedWord, setFocusedWord] = useState<BibleWord | null>(null);
+  const [studyOpen, setStudyOpen] = useState(true);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [notesScope, setNotesScope] = useState<NoteScope>("chapter");
+  const [notesMode, setNotesMode] = useState<NotesMode>("edit");
+  const [notes, setNotes] = useState<NoteMap>(loadNotes);
+
+  useEffect(() => {
+    saveNotes(notes);
+  }, [notes]);
+
+  useEffect(() => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ interlinearMode, bibleLayout }));
+  }, [interlinearMode, bibleLayout]);
+
+  useEffect(() => {
+    if (selectedVerse !== null) setNotesScope("verse");
+  }, [selectedVerse]);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [readerShare, setReaderShare] = useState(READER_SHARE_DEFAULT);
+  const splitRef = useRef<HTMLDivElement>(null);
+  const draggingRef = useRef(false);
   const [searchText, setSearchText] = useState("");
+  const searchControllerRef = useRef<AbortController | null>(null);
   const [searchPage, setSearchPage] = useState<SearchPage | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [searching, setSearching] = useState(false);
@@ -102,6 +178,14 @@ export function App() {
       });
     return () => controller.abort();
   }, []);
+
+  // A newly imported lexicon module must appear in existing Bibles, so the
+  // lookup cache is keyed by the current set of lexicon sources.
+  useEffect(() => {
+    setLexiconSources(
+      (library?.sources ?? []).filter((source) => source.kind === "lexicon").map((source) => source.id),
+    );
+  }, [library]);
 
   useEffect(() => {
     if (!library?.translations.length) return;
@@ -137,6 +221,7 @@ export function App() {
     setPassage(null);
     setPassageError(null);
     setSelectedVerse(null);
+    setVersePopup(null);
     apiGet<BibleChapterResponse>(
       `/api/v1/bibles/${encodeURIComponent(translationId)}/${encodeURIComponent(bookId)}/${chapter}`,
       controller.signal,
@@ -151,21 +236,32 @@ export function App() {
     return () => controller.abort();
   }, [activeBook, bookId, chapter, translationId]);
 
+  // Chapter-level studies are large (the commentary can be ~1 MB). They only
+  // depend on the passage, so selecting a verse must not fetch them again.
   useEffect(() => {
     if (!activeBook) return;
     const controller = new AbortController();
     const signal = controller.signal;
-    const query = selectedVerse === null ? "" : `?verse=${selectedVerse}`;
     setLoadingStudies(true);
     setStudyError(null);
+    setStudies((current) => ({
+      ...current,
+      commentaries: [],
+      introductions: [],
+      referenceNotes: [],
+      footnotes: [],
+      references: [],
+    }));
 
+    // References are loaded for the whole chapter so every verse can show its
+    // reference marker; the verse popup filters them by verse.
     const requests = [
       apiGet<{ commentaries: readonly CommentaryResult[] }>(
         `/api/v1/commentaries/${bookId}/${chapter}`,
         signal,
       ),
-      apiGet<{ references: readonly CrossReferenceResult[] }>(
-        `/api/v1/cross-references/${bookId}/${chapter}${query}`,
+      apiGet<{ introductions: readonly BookIntroductionResult[] }>(
+        `/api/v1/introductions/${bookId}`,
         signal,
       ),
       apiGet<{ notes: readonly CrossReferenceNote[] }>(
@@ -176,35 +272,29 @@ export function App() {
         `/api/v1/footnotes/${translationId}/${bookId}/${chapter}`,
         signal,
       ),
-      apiGet<{ sermons: readonly SermonResult[] }>(
-        `/api/v1/sermons/${bookId}/${chapter}`,
+      apiGet<{ references: readonly CrossReferenceResult[] }>(
+        `/api/v1/cross-references/${bookId}/${chapter}?limit=1000`,
         signal,
       ),
-      selectedVerse === null
-        ? Promise.resolve({ words: [] as readonly InterlinearWord[] })
-        : apiGet<{ words: readonly InterlinearWord[] }>(
-            `/api/v1/interlinear/${bookId}/${chapter}/${selectedVerse}`,
-            signal,
-          ),
     ] as const;
 
     Promise.allSettled(requests).then((results) => {
       if (signal.aborted) return;
-      const [commentaries, references, notes, footnotes, sermons, interlinear] = results;
-      setStudies({
+      const [commentaries, introductions, notes, footnotes, references] = results;
+      setStudies((current) => ({
+        ...current,
         commentaries: fulfilled(commentaries)?.commentaries ?? [],
-        references: fulfilled(references)?.references ?? [],
+        introductions: fulfilled(introductions)?.introductions ?? [],
         referenceNotes: fulfilled(notes)?.notes ?? [],
         footnotes: fulfilled(footnotes)?.footnotes ?? [],
-        sermons: fulfilled(sermons)?.sermons ?? [],
-        interlinear: fulfilled(interlinear)?.words ?? [],
-      });
+        references: fulfilled(references)?.references ?? [],
+      }));
       const failed = results.some((result) => result.status === "rejected");
-      setStudyError(failed ? "Some study sources could not be loaded. Retry when you are online." : null);
+      if (failed) setStudyError("Some study sources could not be loaded. Retry when you are online.");
       setLoadingStudies(false);
     });
     return () => controller.abort();
-  }, [activeBook, bookId, chapter, selectedVerse, translationId]);
+  }, [activeBook, bookId, chapter, translationId]);
 
   useEffect(() => {
     const updateOnline = () => setOnline(navigator.onLine);
@@ -242,6 +332,7 @@ export function App() {
     setBookId(normalized);
     setChapter(nextChapter);
     setSelectedVerse(verse);
+    setVersePopup(null);
     if (!preserveSearch) setSearchPage(null);
   }, [books]);
 
@@ -249,40 +340,58 @@ export function App() {
     event.preventDefault();
     const query = searchText.trim();
     if (!query) return;
+    // A slow earlier query must never overwrite a newer one.
+    searchControllerRef.current?.abort();
+    const controller = new AbortController();
+    searchControllerRef.current = controller;
     setSearching(true);
     setSearchError(null);
     try {
-      const page = await apiGet<SearchPage>(`/api/v1/search?${new URLSearchParams({ q: query, limit: "20" })}`);
+      const page = await apiGet<SearchPage>(
+        `/api/v1/search?${new URLSearchParams({ q: query, limit: "20" })}`,
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
       setSearchPage(page);
       if (page.type === "passage" && page.reference) {
         navigateToPassage(page.reference.book.id, page.reference.startChapter, page.reference.startVerse, true);
+        setSearchOpen(false);
       }
     } catch (error) {
+      if (isAbort(error)) return;
       setSearchError(messageOf(error));
       setSearchPage(null);
     } finally {
-      setSearching(false);
+      if (!controller.signal.aborted) setSearching(false);
     }
   };
 
   const loadMoreSearchResults = async () => {
     if (!searchPage?.next || !searchText.trim()) return;
+    searchControllerRef.current?.abort();
+    const controller = new AbortController();
+    searchControllerRef.current = controller;
     setSearchingMore(true);
     try {
       const page = await apiGet<SearchPage>(`/api/v1/search?${new URLSearchParams({
         q: searchText.trim(),
         limit: "20",
         after: searchPage.next,
-      })}`);
+      })}`, controller.signal);
+      if (controller.signal.aborted) return;
       setSearchPage({ ...page, results: [...searchPage.results, ...page.results] });
     } catch (error) {
+      if (isAbort(error)) return;
       setSearchError(messageOf(error));
     } finally {
-      setSearchingMore(false);
+      if (!controller.signal.aborted) setSearchingMore(false);
     }
   };
 
+  useEffect(() => () => searchControllerRef.current?.abort(), []);
+
   const selectSearchResult = (result: SearchResult) => {
+    setSearchOpen(false);
     if (result.bookId && result.chapter) {
       navigateToPassage(result.bookId, result.chapter, result.verse ?? null);
       return;
@@ -309,12 +418,28 @@ export function App() {
   };
 
   const chapters = activeBook?.chapters ?? [];
+  const rightOpen = studyOpen || notesOpen;
+  const paneShare = studyOpen && notesOpen ? Math.min(readerShare, BOTH_PANES_MAX_SHARE) : readerShare;
+  const bookName = activeBook?.name ?? bookId;
+  const notesKey = notesScope === "book"
+    ? noteKey("book", bookId)
+    : notesScope === "chapter"
+      ? noteKey("chapter", bookId, chapter)
+      : selectedVerse === null ? null : noteKey("verse", bookId, chapter, selectedVerse);
+  const notesBody = notesKey ? notes[notesKey]?.body ?? "" : "";
+  const notesLabel = notesScope === "book"
+    ? bookName
+    : notesScope === "chapter" ? `${bookName} ${chapter}` : `${bookName} ${chapter}:${selectedVerse ?? ""}`;
+  const updateNoteBody = useCallback((body: string) => {
+    if (notesKey) setNotes((current) => setNoteBody(current, notesKey, body));
+  }, [notesKey]);
   const chapterIndex = chapters.indexOf(chapter);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
+      if (target?.closest('[role="combobox"], [role="listbox"], [role="separator"]')) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (!activeBook || !chapters.length) return;
       if (event.key === "ArrowLeft" && chapterIndex > 0) {
@@ -327,27 +452,191 @@ export function App() {
         setSelectedVerse(null);
       } else if (event.key === "Escape") {
         setSelectedVerse(null);
-        setSearchPage(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [activeBook, chapters, chapterIndex]);
-  const visibleFootnotes = selectedVerse === null
-    ? studies.footnotes
-    : studies.footnotes.filter((note) => note.reference_verse === null || note.reference_verse === selectedVerse);
-  const visibleCommentaries = selectedVerse === null
-    ? studies.commentaries
-    : studies.commentaries.map((commentary) => ({
+
+  // These arrays feed memoized study panels. Keeping their identities stable is
+  // what stops a note keystroke or a divider drag from re-parsing the commentary.
+  const visibleCommentaries = useMemo(
+    () => studies.commentaries
+      .map((commentary) => ({
         ...commentary,
         payload: {
           entries: commentary.payload.entries.filter((entry) =>
-            entry.kind === "introduction" ||
-            entry.verse === selectedVerse ||
-            entry.verses.includes(selectedVerse),
+            entryMatchesScopes(entry, [commentaryScope], selectedVerse),
           ),
         },
-      })).filter((commentary) => commentary.payload.entries.length > 0);
+      }))
+      .filter((commentary) => commentary.payload.entries.length > 0),
+    [studies.commentaries, commentaryScope, selectedVerse],
+  );
+  const visibleIntroductions = useMemo(
+    () => commentaryScope === "book" ? studies.introductions : [],
+    [commentaryScope, studies.introductions],
+  );
+
+  // One comment type at a time; selecting a verse switches the default
+  // chapter view to verse comments.
+  useEffect(() => {
+    if (selectedVerse !== null) {
+      setCommentaryScope((current) => current === "chapter" ? "verse" : current);
+    }
+  }, [selectedVerse]);
+
+  // NET stores note types (tn, sn, tc, map) in the notes module while the
+  // Bible text only has numbers; join them by verse and caller number.
+  const noteTypes = useMemo(() => {
+    const types = new Map<string, string>();
+    for (const footnote of studies.footnotes) {
+      if (footnote.reference_verse === null || footnote.note_id === null) continue;
+      const key = `${footnote.reference_verse}:${footnote.note_id}`;
+      if (!types.has(key)) types.set(key, footnote.caller);
+    }
+    return types;
+  }, [studies.footnotes]);
+
+  // Markers next to a verse show that its popup has footnote or reference
+  // content, even when the Bible text itself has no note callers.
+  const verseMarkers = useMemo(() => {
+    const markers = new Map<number, { notes: boolean; references: boolean }>();
+    const ensure = (verse: number) => {
+      let entry = markers.get(verse);
+      if (!entry) {
+        entry = { notes: false, references: false };
+        markers.set(verse, entry);
+      }
+      return entry;
+    };
+    for (const footnote of studies.footnotes) {
+      if (footnote.reference_verse === null) continue;
+      // Verses with a visible superscript caller (NET) do not need an extra
+      // marker; the popup is already reachable from the caller.
+      const hasCaller = segmentsForVerse(passage, footnote.reference_verse).some(
+        (segment) => segment.marker && noteTypes.has(`${footnote.reference_verse}:${segment.text}`),
+      );
+      if (hasCaller) continue;
+      ensure(footnote.reference_verse).notes = true;
+    }
+    for (const reference of studies.references) ensure(reference.source_verse).references = true;
+    for (const note of studies.referenceNotes) ensure(note.verse).references = true;
+    return markers as ReadonlyMap<number, VerseMarkers>;
+  }, [studies.footnotes, studies.references, studies.referenceNotes, passage, noteTypes]);
+
+  const selectVerse = useCallback((verse: number) => {
+    if (selectedVerse === verse) {
+      setSelectedVerse(null);
+      setVersePopup(null);
+      setFocusedWord(null);
+      return;
+    }
+    setSelectedVerse(verse);
+    // In inline mode interlinear data is already visible, so only a popup with
+    // notes or references is useful; in tap mode any details open it.
+    const segments = segmentsForVerse(passage, verse);
+    const markers = verseMarkers.get(verse);
+    const hasNotes = Boolean(markers?.notes || markers?.references || segments.some((segment) => segment.marker));
+    const hasInterlinear = segments.some((segment) => segment.word);
+    if (hasNotes || (interlinearMode === "tap" && hasInterlinear)) {
+      setFocusedWord(null);
+      setVersePopup(verse);
+    }
+  }, [selectedVerse, passage, verseMarkers, interlinearMode]);
+
+  const openVerse = useCallback((verse: number) => {
+    setSelectedVerse(verse);
+    setFocusedWord(null);
+    setVersePopup(verse);
+  }, []);
+
+  const openWord = useCallback((verse: number, word: BibleWord) => {
+    setSelectedVerse(verse);
+    setFocusedWord(word);
+    setVersePopup(verse);
+  }, []);
+
+  const popupWords = useMemo(() => {
+    if (focusedWord) return [focusedWord];
+    return segmentsForVerse(passage, versePopup ?? -1).flatMap((segment) => segment.word ? [segment.word] : []);
+  }, [passage, versePopup, focusedWord]);
+  const popupFootnotes = useMemo(
+    () => versePopup === null
+      ? []
+      : studies.footnotes.filter((note) => note.reference_verse === null || note.reference_verse === versePopup),
+    [studies.footnotes, versePopup],
+  );
+  const popupReferences = useMemo(
+    () => versePopup === null ? [] : studies.references.filter((reference) => reference.source_verse === versePopup),
+    [studies.references, versePopup],
+  );
+  const popupReferenceNotes = useMemo(
+    () => versePopup === null ? [] : studies.referenceNotes.filter((note) => note.verse === versePopup),
+    [studies.referenceNotes, versePopup],
+  );
+
+  const clampShare = (value: number) => Math.min(READER_SHARE_RANGE.max, Math.max(READER_SHARE_RANGE.min, value));
+  const effectiveShare = (share: number) => studyOpen && notesOpen ? Math.min(share, BOTH_PANES_MAX_SHARE) : share;
+
+  const dividerRef = useRef<HTMLDivElement>(null);
+  const pendingShareRef = useRef(readerShare);
+  const frameRef = useRef<number | null>(null);
+
+  const stopFrame = () => {
+    if (frameRef.current !== null) {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+  };
+
+  // During a drag the grid is updated straight through CSS variables. Committing
+  // React state on every pointer move would re-render the entire reader.
+  const paintShare = (share: number) => {
+    const split = splitRef.current;
+    if (!split) return;
+    const paneShare = effectiveShare(share);
+    split.style.setProperty("--reader-fr", `${paneShare}fr`);
+    split.style.setProperty("--study-fr", `${100 - paneShare}fr`);
+    dividerRef.current?.setAttribute("aria-valuenow", String(paneShare));
+  };
+
+  useEffect(() => () => stopFrame(), []);
+
+  const dragDivider = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const split = splitRef.current;
+    if (!draggingRef.current || !split) return;
+    const bounds = split.getBoundingClientRect();
+    const handleWidth = event.currentTarget.offsetWidth;
+    const readerWidth = event.clientX - bounds.left - handleWidth / 2;
+    pendingShareRef.current = clampShare(Math.round((readerWidth / (bounds.width - handleWidth)) * 100));
+    if (frameRef.current === null) {
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null;
+        paintShare(pendingShareRef.current);
+      });
+    }
+  };
+
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (!draggingRef.current) return;
+    draggingRef.current = false;
+    stopFrame();
+    paintShare(pendingShareRef.current);
+    setReaderShare(pendingShareRef.current);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
+  const nudgeDivider = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "ArrowLeft") pendingShareRef.current = clampShare(pendingShareRef.current - 2);
+    else if (event.key === "ArrowRight") pendingShareRef.current = clampShare(pendingShareRef.current + 2);
+    else return;
+    stopFrame();
+    setReaderShare(pendingShareRef.current);
+    event.preventDefault();
+  };
 
   const installApp = async () => {
     if (!installPrompt) return;
@@ -357,382 +646,403 @@ export function App() {
   };
 
   return (
-    <div className="app-shell">
-      <a className="skip-link" href="#reader">Skip to Bible passage</a>
-      <header className="app-header">
-        <div className="brand-lockup">
-          <div className="brand-mark" aria-hidden="true">✝</div>
-          <div>
-            <p className="eyebrow">Open source · local first</p>
-            <h1>Study Bible</h1>
-          </div>
-        </div>
-        <div className="header-status">
-          <span className={`connection-state ${online ? "is-online" : "is-offline"}`}>
-            <span aria-hidden="true" />
-            {online ? "Online" : "Offline"}
-          </span>
-          {installPrompt && <button className="quiet-button install-button" onClick={() => void installApp()}>Install app</button>}
-        </div>
-      </header>
+    <div className="flex min-h-dvh flex-col min-[900px]:h-dvh">
+      <a
+        href="#reader"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:bg-primary focus:px-4 focus:py-2 focus:text-primary-foreground"
+      >
+        Skip to Bible passage
+      </a>
 
-      <main>
-        {notice && (
-          <div className="notice" role="status">
-            <span>{notice}</span>
-            <button className="icon-button" aria-label="Dismiss message" onClick={() => setNotice(null)}>×</button>
-          </div>
-        )}
-
-        <section className="control-card" aria-label="Passage controls">
-          <div className="control-heading">
-            <div>
-              <p className="eyebrow">Your reading place</p>
-              <h2>Choose a passage</h2>
+      <header className="sticky top-0 z-20 border-b border-border/70 bg-background/90 backdrop-blur">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2 sm:px-4 xl:px-6">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <div className="grid size-8 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground shadow-sm">
+              <BookOpen className="size-4" aria-hidden="true" />
             </div>
-            <span className="bundle-label" title={library?.bundle_id}>Library {library?.bundle_id.slice(0, 8) ?? "…"}</span>
+            <h1 className="font-serif text-base leading-tight font-semibold whitespace-nowrap">Study Bible</h1>
           </div>
-          <div className="passage-controls">
-            <label>
-              <span>Translation</span>
-              <select
-                aria-label="Translation"
-                value={translationId}
-                onChange={(event) => changeTranslation(event.target.value)}
-                disabled={!library?.translations.length}
-              >
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:flex-none">
+            <Select value={translationId} onValueChange={changeTranslation} disabled={!library?.translations.length}>
+              <SelectTrigger aria-label="Translation" className="w-full min-w-0 sm:w-48">
+                <SelectValue placeholder="Loading translations..." />
+              </SelectTrigger>
+              <SelectContent>
                 {(library?.translations ?? []).map((translation) => (
-                  <option key={translation.id} value={translation.id}>{translation.title}</option>
+                  <SelectItem key={translation.id} value={translation.id}>{translation.title}</SelectItem>
                 ))}
-              </select>
-            </label>
-            <label>
-              <span>Book</span>
-              <select aria-label="Book" value={bookId} onChange={(event) => changeBook(event.target.value)} disabled={!books.length}>
-                {books.map((book) => <option key={book.id} value={book.id}>{book.name}</option>)}
-              </select>
-            </label>
-            <label>
-              <span>Chapter</span>
-              <select
-                aria-label="Chapter"
-                value={chapter}
-                onChange={(event) => {
-                  setChapter(Number(event.target.value));
-                  setSelectedVerse(null);
-                }}
-                disabled={!chapters.length}
-              >
-                {chapters.map((number) => <option key={number} value={number}>{number}</option>)}
-              </select>
-            </label>
-            <div className="chapter-stepper" aria-label="Chapter navigation">
-              <button
-                className="icon-button"
+              </SelectContent>
+            </Select>
+            <Select
+              value={books.some((book) => book.id === bookId) ? bookId : ""}
+              onValueChange={changeBook}
+              disabled={!books.length}
+            >
+              <SelectTrigger aria-label="Book" className="min-w-0 flex-1 sm:w-48 sm:flex-none">
+                <SelectValue placeholder="Loading books..." />
+              </SelectTrigger>
+              <SelectContent>
+                {books.map((book) => <SelectItem key={book.id} value={book.id}>{book.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <Select
+              value={chapters.includes(chapter) ? String(chapter) : ""}
+              onValueChange={(value) => {
+                setChapter(Number(value));
+                setSelectedVerse(null);
+              }}
+              disabled={!chapters.length}
+            >
+              <SelectTrigger aria-label="Chapter" className="w-20 shrink-0">
+                <SelectValue placeholder="?" />
+              </SelectTrigger>
+              <SelectContent>
+                {chapters.map((number) => <SelectItem key={number} value={String(number)}>{number}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <div className="flex shrink-0 gap-1">
+              <Button
+                variant="outline"
+                size="icon"
                 aria-label="Previous chapter"
                 disabled={chapterIndex <= 0}
                 onClick={() => setChapter(chapters[chapterIndex - 1]!)}
-              >←</button>
-              <button
-                className="icon-button"
+              >
+                <ChevronLeft />
+              </Button>
+              <Button
+                variant="outline"
+                size="icon"
                 aria-label="Next chapter"
                 disabled={chapterIndex < 0 || chapterIndex >= chapters.length - 1}
                 onClick={() => setChapter(chapters[chapterIndex + 1]!)}
-              >→</button>
+              >
+                <ChevronRight />
+              </Button>
             </div>
           </div>
-        </section>
-
-        <section className="search-card" aria-label="Search the Bible library">
-          <form onSubmit={(event) => void search(event)}>
-            <label className="search-input-wrap">
-              <span className="search-icon" aria-hidden="true">⌕</span>
-              <span className="sr-only">Search passages, phrases, and Strong’s numbers</span>
-              <input
-                value={searchText}
-                onChange={(event) => setSearchText(event.target.value)}
-                placeholder="Search a passage, phrase, or Strong’s number…"
-                autoComplete="off"
-              />
-            </label>
-            <button className="primary-button" type="submit" disabled={searching || !searchText.trim()}>
-              {searching ? "Searching…" : "Search"}
-            </button>
-          </form>
-          {searchError && <p className="inline-error" role="alert">{searchError}</p>}
-          {searchPage && (
-            <section className="search-results" aria-label="Search results">
-              <div className="search-results-heading">
-                <h3>{searchPage.type === "strong-number" ? `Strong’s ${searchPage.code}` : "Search results"}</h3>
-                <span>{searchPage.results.length}{searchPage.hasMore ? "+" : ""} results</span>
-              </div>
-              {searchPage.results.length === 0
-                ? <p className="empty-state">No matching public results.</p>
-                : searchPage.results.map((result) => (
+          <div className="ml-auto flex shrink-0 items-center gap-2">
+          <Button
+            variant={studyOpen ? "secondary" : "outline"}
+            size="icon"
+            aria-label="Commentary pane"
+            aria-pressed={studyOpen}
+            title="Show or hide the commentary pane"
+            onClick={() => setStudyOpen((open) => !open)}
+          >
+            <PanelRight />
+          </Button>
+          <Button
+            variant={notesOpen ? "secondary" : "outline"}
+            size="icon"
+            aria-label="Notes pane"
+            aria-pressed={notesOpen}
+            title="Show or hide the notes pane"
+            onClick={() => setNotesOpen((open) => !open)}
+          >
+            <NotebookPen />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Settings"
+            title="Reading settings"
+            onClick={() => setSettingsOpen(true)}
+          >
+            <Settings />
+          </Button>
+          <Dialog open={searchOpen} onOpenChange={setSearchOpen}>
+            <DialogTrigger asChild>
+              <Button variant="outline" size="icon" aria-label="Search">
+                <Search />
+              </Button>
+            </DialogTrigger>
+            <DialogContent className="flex max-h-[80dvh] flex-col gap-4 sm:max-w-2xl">
+              <DialogHeader>
+                <DialogTitle className="font-serif text-lg">Search the library</DialogTitle>
+                <DialogDescription>Find a passage, phrase, or Strong&rsquo;s number.</DialogDescription>
+              </DialogHeader>
+              <form onSubmit={(event) => void search(event)} className="flex gap-2">
+                <div className="relative min-w-0 flex-1">
+                  <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-primary" aria-hidden="true" />
+                  <Input
+                    className="h-10 pl-9"
+                    value={searchText}
+                    onChange={(event) => setSearchText(event.target.value)}
+                    placeholder="Search a passage, phrase, or Strong's number…"
+                    aria-label="Search passages, phrases, and Strong's numbers"
+                    autoComplete="off"
+                  />
+                </div>
+                <Button type="submit" disabled={searching || !searchText.trim()} className="h-10">
+                  {searching ? "Searching…" : "Search"}
+                </Button>
+              </form>
+              {searchError && (
+                <Alert variant="destructive" role="alert">
+                  <AlertDescription>{searchError}</AlertDescription>
+                </Alert>
+              )}
+              {searchPage && (
+                <section aria-label="Search results" className="grid min-h-0 gap-1 overflow-y-auto border-t pt-3">
+                  <div className="flex items-center justify-between gap-3 pb-1">
+                    <h3 className="font-serif text-base font-medium">
+                      {searchPage.type === "strong-number" ? `Strong's ${searchPage.code}` : "Search results"}
+                    </h3>
+                    <span className="text-xs text-muted-foreground">
+                      {searchPage.results.length}{searchPage.hasMore ? "+" : ""} results
+                    </span>
+                  </div>
+                  {searchPage.results.length === 0 && (
+                    <p className="py-4 text-center text-sm text-muted-foreground">No matching public results.</p>
+                  )}
+                  {searchPage.results.map((result) => (
                     <button
-                      className="result-row"
+                      type="button"
                       key={result.documentId ?? `${result.code}:${result.bookId}:${result.chapter}:${result.verse}:${result.position}`}
                       onClick={() => selectSearchResult(result)}
+                      className="flex w-full items-center gap-3 rounded-md px-2 py-2.5 text-left transition-colors outline-none hover:bg-muted focus-visible:ring-[3px] focus-visible:ring-ring/50"
                     >
-                      <span className="result-kind">{formatKind(result.kind ?? (result.code ? "interlinear" : "result"))}</span>
-                      <span className="result-copy">
-                        <strong>{result.title ?? strongResultTitle(result)}</strong>
-                        <span>{result.snippet ?? result.body ?? result.text ?? result.gloss ?? ""}</span>
+                      <Badge variant="outline" className="w-24 shrink-0 justify-center text-[0.65rem] text-gold uppercase">
+                        {formatKind(result.kind ?? (result.code ? "interlinear" : "result"))}
+                      </Badge>
+                      <span className="grid min-w-0 gap-0.5">
+                        <strong className="truncate text-sm text-green-strong">{result.title ?? searchResultTitle(result)}</strong>
+                        <span className="truncate text-xs text-muted-foreground">
+                          {result.snippet ?? result.body ?? result.text ?? result.gloss ?? ""}
+                        </span>
                       </span>
-                      <span className="result-arrow" aria-hidden="true">↗</span>
+                      <ChevronRight className="ml-auto size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                     </button>
                   ))}
-              {searchPage.next && (
-                <button className="quiet-button load-more" onClick={() => void loadMoreSearchResults()} disabled={searchingMore}>
-                  {searchingMore ? "Loading…" : "Load more results"}
-                </button>
+                  {searchPage.next && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="mx-auto mt-1"
+                      onClick={() => void loadMoreSearchResults()}
+                      disabled={searchingMore}
+                    >
+                      {searchingMore ? "Loading…" : "Load more results"}
+                    </Button>
+                  )}
+                </section>
               )}
-            </section>
-          )}
-        </section>
+            </DialogContent>
+          </Dialog>
+            <Badge variant="outline" className="gap-1.5 px-2.5 py-1 text-muted-foreground">
+              {online ? <Wifi aria-hidden="true" /> : <WifiOff aria-hidden="true" />}
+              {online ? "Online" : "Offline"}
+            </Badge>
+            {installPrompt && (
+              <Button variant="outline" size="sm" onClick={() => void installApp()}>
+                <Download aria-hidden="true" />
+                <span className="hidden sm:inline">Install app</span>
+                <span className="sm:hidden">Install</span>
+              </Button>
+            )}
+          </div>
+        </div>
+      </header>
 
-        <div className="reader-grid">
-          <article className="reader-card" id="reader" aria-labelledby="passage-title">
-            <div className="reader-topline">
-              <span className="eyebrow">{activeTranslation?.title ?? translationId}</span>
-              {selectedVerse !== null && (
-                <button className="clear-selection" onClick={() => setSelectedVerse(null)}>
-                  Clear verse selection
-                </button>
-              )}
-            </div>
-            {loadingPassage && <p className="loading-state" role="status">Opening your passage…</p>}
-            {passageError && <p className="error-card" role="alert">{passageError}</p>}
+      <main className="flex min-h-0 flex-1 flex-col gap-3 px-3 pb-4 sm:px-4 xl:px-6">
+        {notice && (
+          <Alert role="status" className="flex items-start justify-between gap-3">
+            <AlertDescription className="text-foreground">{notice}</AlertDescription>
+            <Button variant="ghost" size="icon-sm" aria-label="Dismiss message" onClick={() => setNotice(null)}>
+              <X />
+            </Button>
+          </Alert>
+        )}
+
+        <div
+          ref={splitRef}
+          className={cn(
+            "grid min-h-0 flex-1 gap-3",
+            "min-[900px]:min-h-[30rem] min-[900px]:gap-0 min-[900px]:grid-rows-[minmax(0,1fr)]",
+            rightOpen
+              ? "min-[900px]:grid-cols-[minmax(0,var(--reader-fr))_0.75rem_minmax(0,var(--study-fr))]"
+              : "min-[900px]:grid-cols-[minmax(0,1fr)]",
+          )}
+          style={{ "--reader-fr": `${paneShare}fr`, "--study-fr": `${100 - paneShare}fr` } as CSSProperties}
+        >
+          <article
+            id="reader"
+            aria-labelledby="passage-title"
+            className={cn(PANEL_CARD, "overflow-hidden max-[899px]:h-dvh", SECTION_FULL_SCREEN)}
+          >
+            {/* The passage scrolls; the verse popup is a fixed footer of this
+                pane so it is always visible when opened. */}
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+            {loadingPassage && (
+              <div role="status" aria-live="polite" className="grid gap-3">
+                <span className="sr-only">Opening your passage…</span>
+                <Skeleton className="h-10 w-2/3" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-11/12" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-4/5" />
+              </div>
+            )}
+            {passageError && (
+              <Alert variant="destructive" role="alert">
+                <AlertDescription>{passageError}</AlertDescription>
+              </Alert>
+            )}
             {!loadingPassage && !passageError && passage && (
               <>
-                <header className="passage-title">
-                  <p className="eyebrow">{passage.payload.bookName}</p>
-                  <h2 id="passage-title">{passage.payload.bookName} <span>{passage.payload.chapter}</span></h2>
-                  <p className="chapter-description">Select a verse to focus the study sources.</p>
+                <header className="mb-5 border-b pb-3">
+                  <h2 id="passage-title" className="font-bible text-4xl leading-tight font-medium tracking-tight text-[#25392e] sm:text-5xl">
+                    {passage.payload.bookName} <span className="text-gold">{passage.payload.chapter}</span>
+                  </h2>
+                  <div className="mt-1.5 flex min-h-8 items-center justify-between gap-3">
+                    <p className="text-sm text-muted-foreground">Tap a verse to focus the study sources.</p>
+                    {selectedVerse !== null && (
+                      <Button variant="ghost" size="sm" onClick={() => setSelectedVerse(null)}>
+                        Clear verse selection
+                      </Button>
+                    )}
+                  </div>
                 </header>
-                <div className="bible-text">
-                  {passage.payload.blocks.map((block, blockIndex) => block.type === "heading"
-                    ? <h3 className="bible-heading" key={`heading-${blockIndex}`}>{block.text}</h3>
-                    : (
-                      <p className="verse-paragraph" key={`paragraph-${blockIndex}`}>
-                        {(block.verses ?? []).map((verse) => (
-                          <button
-                            className={`verse-button ${selectedVerse === verse.number ? "is-selected" : ""}`}
-                            key={verse.number}
-                            aria-pressed={selectedVerse === verse.number}
-                            aria-label={`Select verse ${verse.number}`}
-                            onClick={() => setSelectedVerse((current) => current === verse.number ? null : verse.number)}
-                          >
-                            <span className="verse-number">{verse.number}</span>
-                            <span className="verse-content">
-                              {verse.segments.map((segment, segmentIndex) => (
-                                <span
-                                  className={`${segment.red ? "red-letter" : ""} ${segment.bold ? "bold-segment" : ""}`}
-                                  key={`${verse.number}-${segmentIndex}`}
-                                >{segment.text}</span>
-                              ))}
-                            </span>
-                          </button>
-                        ))}
-                      </p>
-                    ),
-                  )}
-                  {passage.attribution && <p className="attribution">{passage.attribution}</p>}
-                </div>
+                <PassageReader
+                  payload={passage.payload}
+                  selectedVerse={selectedVerse}
+                  interlinearMode={interlinearMode}
+                  layout={bibleLayout}
+                  verseMarkers={verseMarkers}
+                  noteTypes={noteTypes}
+                  onSelectVerse={selectVerse}
+                  onOpenVerse={openVerse}
+                  onOpenWord={openWord}
+                />
+                {passage.attribution && (
+                  <p className="mt-3 font-sans text-[0.68rem] leading-normal text-muted-foreground">{passage.attribution}</p>
+                )}
               </>
             )}
-            {!library && !notice && <p className="loading-state" role="status">Connecting to the public library…</p>}
+            {!library && !notice && (
+              <p role="status" className="py-6 text-center text-sm text-muted-foreground">Connecting to the public library…</p>
+            )}
+            </div>
+            {versePopup !== null && passage && (
+              <VersePopup
+                verse={versePopup}
+                bookName={activeBook?.name ?? passage.payload.bookName}
+                chapter={chapter}
+                words={popupWords}
+                footnotes={popupFootnotes}
+                references={popupReferences}
+                referenceNotes={popupReferenceNotes}
+                preferNotes={interlinearMode === "inline"}
+                onClose={() => {
+                  setVersePopup(null);
+                  setFocusedWord(null);
+                }}
+              />
+            )}
           </article>
 
-          <aside className="study-card" aria-label="Study sources">
-            <div className="study-heading">
-              <div>
-                <p className="eyebrow">{selectedVerse ? `Verse ${selectedVerse}` : `${activeBook?.name ?? "Passage"} ${chapter}`}</p>
-                <h2>Study sources</h2>
+          {rightOpen && (
+          <div
+            ref={dividerRef}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize Bible and study panes"
+            aria-valuemin={READER_SHARE_RANGE.min}
+            aria-valuemax={READER_SHARE_RANGE.max}
+            aria-valuenow={paneShare}
+            tabIndex={0}
+            onPointerDown={(event) => {
+              pendingShareRef.current = readerShare;
+              draggingRef.current = true;
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={dragDivider}
+            onPointerUp={endDrag}
+            onPointerCancel={endDrag}
+            onKeyDown={nudgeDivider}
+            className="group hidden w-3 cursor-col-resize touch-none items-center justify-center rounded outline-none min-[900px]:flex"
+          >
+            <span className="h-14 w-1 rounded-full bg-border transition-colors group-hover:bg-primary group-focus-visible:bg-primary group-focus-visible:ring-[3px] group-focus-visible:ring-ring/50 group-active:bg-primary" />
+          </div>
+          )}
+          {rightOpen && (
+          <div className={cn("grid min-h-0 min-w-0 gap-3 min-[900px]:grid-rows-[minmax(0,1fr)]", studyOpen && notesOpen && "min-[900px]:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)]")}>
+          {studyOpen && (
+          <aside aria-label="Study sources" className={cn(PANEL_CARD, SECTION_FULL_SCREEN)}>
+            <div className="mb-3 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[0.68rem] font-bold tracking-[0.11em] text-muted-foreground uppercase">
+                  {selectedVerse ? `Verse ${selectedVerse}` : `${activeBook?.name ?? "Passage"} ${chapter}`}
+                </p>
+                <h2 className="font-serif text-lg font-medium">Study sources</h2>
               </div>
-              {loadingStudies && <span className="mini-loader" aria-label="Loading study sources" />}
-            </div>
-            <div className="study-tabs" role="tablist" aria-label="Study source categories">
-              {STUDY_TABS.map((tab) => (
-                <button
-                  key={tab.id}
-                  id={`tab-${tab.id}`}
-                  role="tab"
-                  aria-selected={activeTab === tab.id}
-                  aria-controls="study-panel"
-                  onClick={() => setActiveTab(tab.id)}
-                >{tab.label}</button>
-              ))}
-            </div>
-            {studyError && <p className="inline-error" role="status">{studyError}</p>}
-            <div id="study-panel" role="tabpanel" aria-labelledby={`tab-${activeTab}`} className="study-panel">
-              {activeTab === "commentary" && (
-                <CommentaryPanel
-                  commentaries={visibleCommentaries}
-                  sourcesById={sourcesById}
-                  selectedVerse={selectedVerse}
+              {loadingStudies && (
+                <span
+                  role="status"
+                  aria-label="Loading study sources"
+                  className="size-4 animate-spin rounded-full border-2 border-border border-t-primary"
                 />
               )}
-              {activeTab === "references" && (
-                <ReferencesPanel references={studies.references} notes={studies.referenceNotes} sourcesById={sourcesById} />
-              )}
-              {activeTab === "footnotes" && <FootnotesPanel footnotes={visibleFootnotes} />}
-              {activeTab === "interlinear" && (
-                <InterlinearPanel words={studies.interlinear} selectedVerse={selectedVerse} />
-              )}
-              {activeTab === "sermons" && <SermonsPanel sermons={studies.sermons} />}
+            </div>
+
+            {studyError && (
+              <Alert role="status" className="mb-3">
+                <AlertDescription>{studyError}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className="min-h-0 flex-1 overflow-y-auto pr-1 max-[899px]:overflow-visible">
+              <CommentaryPanel
+                commentaries={visibleCommentaries}
+                introductions={visibleIntroductions}
+                sourcesById={sourcesById}
+                selectedVerse={selectedVerse}
+                scope={commentaryScope}
+                onScopeChange={setCommentaryScope}
+              />
             </div>
           </aside>
+          )}
+          {notesOpen && (
+          <aside aria-label="Notes" className={cn(PANEL_CARD, SECTION_FULL_SCREEN)}>
+            <NotesPanel
+              label={notesLabel}
+              scope={notesScope}
+              onScopeChange={setNotesScope}
+              verseSelected={selectedVerse !== null}
+              body={notesBody}
+              onBodyChange={updateNoteBody}
+              mode={notesMode}
+              onModeChange={setNotesMode}
+            />
+          </aside>
+          )}
+          </div>
+          )}
         </div>
-        <footer className="app-footer">
-          <span>Public sources only · private notes stay on your device</span>
+
+        <footer className="flex flex-col gap-1 px-1 pt-2 pb-1 text-xs text-muted-foreground sm:flex-row sm:justify-between sm:gap-4">
+          <span>Study sources · private notes stay on your device</span>
           <span>{online ? "Reading can continue with cached chapters when offline." : "Showing any passages cached on this device."}</span>
         </footer>
       </main>
+
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        interlinearMode={interlinearMode}
+        onInterlinearModeChange={setInterlinearMode}
+        bibleLayout={bibleLayout}
+        onBibleLayoutChange={setBibleLayout}
+        onManageModules={() => {
+          setSettingsOpen(false);
+          setModulesOpen(true);
+        }}
+      />
+      <ModuleManager open={modulesOpen} onOpenChange={setModulesOpen} />
     </div>
   );
-}
-
-function CommentaryPanel({
-  commentaries,
-  sourcesById,
-  selectedVerse,
-}: {
-  readonly commentaries: readonly CommentaryResult[];
-  readonly sourcesById: ReadonlyMap<string, LibrarySource>;
-  readonly selectedVerse: number | null;
-}) {
-  if (commentaries.length === 0) return <EmptyState text={selectedVerse ? "No commentary is linked to this verse." : "No commentary is available for this chapter."} />;
-  return (
-    <div className="source-list">
-      {commentaries.map((commentary) => {
-        const source = sourcesById.get(commentary.source_id);
-        return (
-          <section className="source-card" key={commentary.source_id}>
-            <header className="source-card-header">
-              <div>
-                <h3>{commentary.title}</h3>
-                <p>{commentary.author}</p>
-              </div>
-              <span className="source-pill">{commentary.payload.entries.length} entries</span>
-            </header>
-            {commentary.payload.entries.map((entry, index) => (
-              <div className="markdown-body commentary-entry" key={`${commentary.source_id}-${index}`}>
-                <p className="entry-reference">{entry.kind === "introduction"
-                  ? "Book introduction"
-                  : entry.verse
-                    ? `Verse ${entry.verse}`
-                    : selectedVerse ? `Verse ${selectedVerse}` : "Passage note"}</p>
-                <ReactMarkdown>{entry.text}</ReactMarkdown>
-              </div>
-            ))}
-            {commentary.attribution && <p className="attribution">{commentary.attribution}</p>}
-            {!commentary.attribution && source?.attribution && <p className="attribution">{source.attribution}</p>}
-          </section>
-        );
-      })}
-    </div>
-  );
-}
-
-function ReferencesPanel({
-  references,
-  notes,
-  sourcesById,
-}: {
-  readonly references: readonly CrossReferenceResult[];
-  readonly notes: readonly CrossReferenceNote[];
-  readonly sourcesById: ReadonlyMap<string, LibrarySource>;
-}) {
-  if (references.length === 0 && notes.length === 0) return <EmptyState text="No cross-references or notes for this selection." />;
-  return (
-    <div className="source-list">
-      {references.length > 0 && (
-        <section className="source-card">
-          <h3>Related passages</h3>
-          <ul className="reference-list">
-            {references.map((reference) => (
-              <li key={reference.id}>
-                <span>{reference.target_label}</span>
-                <span className="source-pill">{sourcesById.get(reference.source_id)?.title ?? reference.source_id}</span>
-              </li>
-            ))}
-          </ul>
-          <p className="attribution">Cross-reference data is provided by the sources listed above.</p>
-        </section>
-      )}
-      {notes.map((note) => (
-        <section className="source-card" key={note.id}>
-          <p className="entry-reference">{note.title}</p>
-          <div className="markdown-body"><ReactMarkdown>{note.body}</ReactMarkdown></div>
-          {note.attribution && <p className="attribution">{note.attribution}</p>}
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function FootnotesPanel({ footnotes }: { readonly footnotes: readonly FootnoteResult[] }) {
-  if (footnotes.length === 0) return <EmptyState text="No footnotes for this selection." />;
-  return (
-    <div className="source-list">
-      {footnotes.map((footnote) => (
-        <section className="source-card footnote-card" key={footnote.id}>
-          <span className="footnote-caller">{footnote.caller || "Note"}</span>
-          <div className="markdown-body"><ReactMarkdown>{footnote.body}</ReactMarkdown></div>
-          {footnote.attribution && <p className="attribution">{footnote.attribution}</p>}
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function InterlinearPanel({
-  words,
-  selectedVerse,
-}: {
-  readonly words: readonly InterlinearWord[];
-  readonly selectedVerse: number | null;
-}) {
-  if (selectedVerse === null) return <EmptyState text="Select a verse to explore its original-language words." />;
-  if (words.length === 0) return <EmptyState text="No interlinear data is available for this verse." />;
-  return (
-    <div className="interlinear-list">
-      {words.map((word) => (
-        <article className="interlinear-word" key={word.position}>
-          <span className="word-position">{word.position}</span>
-          <div className="word-content">
-            <strong lang={word.language === "Greek" ? "el" : word.language === "Hebrew" ? "he" : undefined}>
-              {word.text}
-            </strong>
-            <span>{word.transliteration ?? "—"} · {word.gloss ?? "No gloss"}</span>
-            {word.parsing_full && <small>{word.parsing_full}</small>}
-            {word.strongs.length > 0 && <span className="strongs">{word.strongs.join(", ")}</span>}
-          </div>
-        </article>
-      ))}
-    </div>
-  );
-}
-
-function SermonsPanel({ sermons }: { readonly sermons: readonly SermonResult[] }) {
-  if (sermons.length === 0) return <EmptyState text="No public sermons are linked to this chapter." />;
-  return (
-    <div className="source-list">
-      {sermons.map((sermon) => (
-        <section className="source-card" key={sermon.id}>
-          <h3>{sermon.title}</h3>
-          <p className="entry-reference">{sermon.author} · {sermon.date_written}</p>
-          <div className="markdown-body"><ReactMarkdown>{sermon.body}</ReactMarkdown></div>
-          {sermon.attribution && <p className="attribution">{sermon.attribution}</p>}
-        </section>
-      ))}
-    </div>
-  );
-}
-
-function EmptyState({ text }: { readonly text: string }) {
-  return <p className="empty-state">{text}</p>;
 }
 
 function fulfilled<T>(result: PromiseSettledResult<T>): T | null {
@@ -749,9 +1059,4 @@ function messageOf(error: unknown): string {
 
 function formatKind(kind: string): string {
   return kind.replaceAll("-", " ");
-}
-
-function strongResultTitle(result: SearchResult): string {
-  if (!result.bookId || !result.chapter || !result.verse) return result.documentId ?? "Search result";
-  return `${result.code ?? "Strong’s number"} · ${result.bookId} ${result.chapter}:${result.verse}`;
 }

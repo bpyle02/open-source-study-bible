@@ -9,7 +9,8 @@ import { importInterlinearArchive } from "./interlinear.js";
 import { importSermonArchive } from "./sermon.js";
 import { importUserContent } from "./userContent.js";
 import { buildValidationReport } from "./validation.js";
-import { activateBundle, buildPublicBundle } from "./bundle.js";
+import { activateBundle, buildLocalBundle, buildPublicBundle } from "./bundle.js";
+import { importEswordModules } from "./importEswordModules.js";
 import { buildPublicValidationReport } from "./publicValidation.js";
 import { buildMigrationParityReport } from "./migrationParity.js";
 import { verifyActiveBundle } from "./bundle.js";
@@ -100,9 +101,37 @@ async function main(): Promise<void> {
     const outputRoot = options.output === "validation-report.json"
       ? path.join(options.root, "content-output", "bundles")
       : options.output;
-    const manifest = await buildPublicBundle(options.root, outputRoot);
-    console.log(`Built public bundle ${manifest.bundleId} (${manifest.sources.length} sources)`);
+    const manifest = options.local
+      ? await buildLocalBundle(options.root, outputRoot, {
+        onSkip: (source, reason) => console.warn(`Skipped ${source.path}: ${reason}`),
+      })
+      : await buildPublicBundle(options.root, outputRoot);
+    if (options.json) {
+      // Machine-readable output for scripts (the Docker import service).
+      console.log(JSON.stringify({
+        bundleId: manifest.bundleId,
+        distribution: manifest.distribution ?? "public",
+        sources: manifest.sources.length,
+      }));
+      return;
+    }
+    const label = manifest.distribution === "local" ? "local" : "public";
+    console.log(`Built ${label} bundle ${manifest.bundleId} (${manifest.sources.length} sources)`);
     console.log(`Bundle directory: ${path.join(outputRoot, manifest.bundleId)}`);
+    console.log(`Next: npm run content:activate -- --bundle-id ${manifest.bundleId}`);
+    if (manifest.distribution === "local") {
+      console.log("Local bundles are not public releases; import with npm run api:import-local-bundle.");
+    }
+    return;
+  }
+
+  if (command === "import-esword-modules") {
+    if (!options.from) throw new Error("The import-esword-modules command requires --from <e-Sword resource directory>.");
+    const target = path.join(options.root, "esword");
+    const result = await importEswordModules(options.from, target, { overwrite: options.overwrite });
+    console.log(`Copied ${result.copied.length} unlocked module(s) into ${target}:`);
+    for (const item of result.copied) console.log(`  ${item.name} (${item.id})`);
+    for (const item of result.skipped) console.warn(`Skipped ${item.name}: ${item.reason}`);
     return;
   }
 
@@ -163,7 +192,11 @@ function parseOptions(args: readonly string[]): {
   bundleId: string | null;
   libraryDatabase: string | null;
   bundleRoot: string | null;
+  from: string | null;
   fast: boolean;
+  local: boolean;
+  overwrite: boolean;
+  json: boolean;
 } {
   const options = {
     root: process.cwd(),
@@ -174,7 +207,11 @@ function parseOptions(args: readonly string[]): {
     bundleId: null as string | null,
     libraryDatabase: null as string | null,
     bundleRoot: null as string | null,
+    from: null as string | null,
     fast: false,
+    local: false,
+    overwrite: false,
+    json: false,
   };
 
   for (let index = 0; index < args.length; index += 1) {
@@ -187,6 +224,10 @@ function parseOptions(args: readonly string[]): {
     else if (arg === "--bundle-id") options.bundleId = requireValue(args, ++index, arg);
     else if (arg === "--library-database") options.libraryDatabase = requireValue(args, ++index, arg);
     else if (arg === "--bundle-root") options.bundleRoot = requireValue(args, ++index, arg);
+    else if (arg === "--from") options.from = requireValue(args, ++index, arg);
+    else if (arg === "--local") options.local = true;
+    else if (arg === "--overwrite") options.overwrite = true;
+    else if (arg === "--json") options.json = true;
     else if (arg === "--fast") options.fast = true;
     else throw new Error(`Unknown option: ${arg}`);
   }

@@ -55,6 +55,19 @@ export type PostgresRoutedSearchResponse =
   | { readonly type: "passage"; readonly reference: PassageReference; readonly results: readonly PostgresPassageResult[] }
   | { readonly type: "strong-number"; readonly code: string; readonly results: readonly PostgresStrongResult[] };
 
+/**
+ * Commentary tsvectors are usually TOASTed; ranking them all used to detoast
+ * tens of thousands of rows on every query. Rank inline vectors exactly and
+ * give the large ones a cheap, stable score instead. The same expression is
+ * used for ordering and for the cursor so pagination stays consistent.
+ */
+const LEXICAL_SCORE_SQL = `CASE
+      WHEN pg_column_size(d.search_vector) <= 1900
+        THEN ts_rank_cd(d.search_vector, parsed.terms, 32)
+             + CASE WHEN d.kind = 'bible' THEN 0.05 ELSE 0 END
+      ELSE 0.04
+    END`;
+
 export async function searchPostgresDocuments(
   client: PostgresQueryClient,
   input: string,
@@ -81,8 +94,8 @@ export async function searchPostgresDocuments(
   }
   if (options.after) {
     filters.push(
-      `(ts_rank_cd(d.search_vector, parsed.terms, 32) < $${parameterIndex} OR
-       (ts_rank_cd(d.search_vector, parsed.terms, 32) = $${parameterIndex} AND d.id > $${parameterIndex + 1}))`,
+      `(${LEXICAL_SCORE_SQL} < $${parameterIndex} OR
+       (${LEXICAL_SCORE_SQL} = $${parameterIndex} AND d.id > $${parameterIndex + 1}))`,
     );
     values.push(options.after.score, options.after.documentId);
     parameterIndex += 2;
@@ -95,7 +108,6 @@ export async function searchPostgresDocuments(
     kind: SearchDocumentKind;
     source_id: string | null;
     title: string | null;
-    body: string;
     snippet: string;
     score: number | string;
   }>(
@@ -106,9 +118,8 @@ export async function searchPostgresDocuments(
             d.kind,
             d.source_id,
             d.title,
-            d.body,
             left(d.body, 320) AS snippet,
-            ts_rank_cd(d.search_vector, parsed.terms, 32) AS score
+            ${LEXICAL_SCORE_SQL} AS score
      FROM search_document AS d
      CROSS JOIN parsed
      WHERE ${filters.join("\n       AND ")}
@@ -121,7 +132,8 @@ export async function searchPostgresDocuments(
     kind: row.kind,
     sourceId: row.source_id,
     title: row.title,
-    body: row.body,
+    // Keep the API shape, but never ship a full document body with search results.
+    body: row.snippet,
     // Plain text only; callers must never interpret snippets as HTML.
     snippet: row.snippet,
     score: Number(row.score),

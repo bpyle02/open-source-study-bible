@@ -5,3 +5,6 @@ packages/*/dist/
 content-output/
 content-manifest.json
 .env
+# e-Sword modules are local-only (large and licence-dependent)
+esword/*
+!esword/README.md

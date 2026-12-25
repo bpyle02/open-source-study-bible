@@ -1,3 +1,4 @@
+import path from "node:path";
 import Fastify, { type FastifyInstance } from "fastify";
 import type { Pool } from "pg";
 import {
@@ -8,9 +9,15 @@ import {
   type PostgresSearchOptions,
   type SearchDocumentKind,
 } from "@ossb/search";
+import {
+  inspectEswordModule,
+  InvalidModuleNameError,
+  listEswordModules,
+} from "./eswordModules.js";
 
 export interface ApiDependencies {
   readonly database: PostgresQueryClient;
+  readonly eswordDirectory?: string;
 }
 
 interface PassageParams {
@@ -30,6 +37,33 @@ interface SearchQuery {
   readonly sourceId?: string;
   readonly limit?: string;
   readonly after?: string;
+}
+
+/**
+ * Hosted releases expose only public sources. A bundle imported with
+ * `api:import-local-bundle` is explicitly marked `distribution = 'local'` in
+ * `library_release`, so a local reader can also show local-only/unresolved
+ * sources. Private sources are never imported.
+ */
+const SERVED_SOURCE_SCOPE = `(s.release_scope = 'public' OR EXISTS (
+  SELECT 1 FROM active_library AS active
+  JOIN library_release AS release ON release.bundle_id = active.bundle_id
+  WHERE active.singleton = TRUE AND release.distribution = 'local'
+))`;
+
+interface PassageVerse {
+  readonly number: number;
+}
+
+interface PassageBlock {
+  readonly type: "heading" | "paragraph";
+  readonly text?: string;
+  readonly verses?: readonly PassageVerse[];
+}
+
+interface PassagePayload {
+  readonly blocks?: readonly PassageBlock[];
+  readonly [key: string]: unknown;
 }
 
 const SEARCH_KINDS = new Set([
@@ -64,6 +98,27 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
     bodyLimit: 64 * 1024,
   });
   const database = dependencies.database;
+  const eswordDirectory = dependencies.eswordDirectory
+    ?? process.env.OSSB_ESWORD_DIR
+    ?? path.resolve(process.cwd(), "esword");
+
+  app.setErrorHandler((error, request, reply) => {
+    const code = (error as { code?: string }).code;
+    const aggregateCodes = (error as { errors?: Array<{ code?: string }> }).errors?.map((entry) => entry.code) ?? [];
+    if (code === "42P01") {
+      return reply.code(503).send({
+        error:
+          "Database schema is missing. Build and activate a public bundle, then run `npm run api:import-bundle` against the configured DATABASE_URL.",
+      });
+    }
+    if (code === "ECONNREFUSED" || aggregateCodes.includes("ECONNREFUSED")) {
+      return reply.code(503).send({
+        error: "Database connection refused. Check DATABASE_URL and make sure PostgreSQL is running.",
+      });
+    }
+    request.log.error(error);
+    return reply.code(500).send({ error: "Internal server error." });
+  });
 
   app.get("/health", async (_request, reply) => {
     try {
@@ -94,8 +149,8 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
     const sources = await database.query(
       `SELECT id, kind, title, author, source_version, license_status,
               release_scope, provenance, license_url, attribution
-       FROM library_source
-       WHERE release_scope = 'public'
+       FROM library_source AS s
+       WHERE ${SERVED_SOURCE_SCOPE}
        ORDER BY kind, title, id`,
     );
     const translations = await database.query(
@@ -110,11 +165,52 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
     const result = await database.query(
       `SELECT id, kind, title, author, source_version, license_status,
               release_scope, provenance, license_url, attribution
-       FROM library_source
-       WHERE release_scope = 'public'
+       FROM library_source AS s
+       WHERE ${SERVED_SOURCE_SCOPE}
        ORDER BY kind, title, id`,
     );
     return { sources: result.rows };
+  });
+
+  app.get("/api/v1/modules", async () => {
+    return listEswordModules(eswordDirectory, database, SERVED_SOURCE_SCOPE);
+  });
+
+  app.get<{ Params: { fileName: string } }>("/api/v1/modules/:fileName", async (request, reply) => {
+    try {
+      const detail = await inspectEswordModule(
+        eswordDirectory,
+        request.params.fileName,
+        database,
+        SERVED_SOURCE_SCOPE,
+      );
+      if (!detail) return reply.code(404).send({ error: "Module not found." });
+      return detail;
+    } catch (error) {
+      if (error instanceof InvalidModuleNameError) {
+        return reply.code(400).send({ error: error.message });
+      }
+      throw error;
+    }
+  });
+
+  app.get<{ Params: { code: string } }>("/api/v1/lexicon/:code", async (request, reply) => {
+    const code = request.params.code.trim().toUpperCase();
+    if (!/^[HG]\d+$/.test(code)) {
+      return reply.code(400).send({ error: "code must be a Strong's or morphology number such as H7225 or G3056." });
+    }
+    const result = await database.query(
+      `SELECT l.source_id, s.title, l.code, l.definition
+       FROM lexicon_entry AS l
+       JOIN library_source AS s ON s.id = l.source_id
+       WHERE l.code = $1 AND ${SERVED_SOURCE_SCOPE}
+       ORDER BY s.title, l.source_id`,
+      [code],
+    );
+    // New lexicon modules are imported at runtime; never let a browser or
+    // proxy serve an old "no definition" answer.
+    reply.header("Cache-Control", "no-store");
+    return { code, entries: result.rows };
   });
 
   app.get<{ Params: { translationId: string } }>(
@@ -130,7 +226,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
          JOIN bible_translation AS t ON t.translation_id = b.translation_id
          JOIN library_source AS s ON s.id = t.source_id
          WHERE b.translation_id = $1
-           AND s.release_scope = 'public'
+           AND ${SERVED_SOURCE_SCOPE}
          GROUP BY b.translation_id, b.book_id, b.name, b.order_index
          ORDER BY b.order_index`,
         [translationId],
@@ -163,12 +259,26 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
          JOIN bible_translation AS t ON t.translation_id = c.translation_id
          JOIN library_source AS s ON s.id = t.source_id
          WHERE c.translation_id = $1 AND c.book_id = $2 AND c.chapter = $3
-           AND s.release_scope = 'public'`,
+           AND ${SERVED_SOURCE_SCOPE}`,
         [translationId, bookId, chapter],
       );
       const row = result.rows[0];
       if (!row) return reply.code(404).send({ error: "Passage not found." });
-      return row;
+
+      // Shared section headings (e-Sword headings.en) fill in Bibles whose
+      // own modules do not contain headings.
+      const headings = await database.query<{ verse: number; title: string }>(
+        `SELECT h.verse, h.title
+         FROM section_heading AS h
+         JOIN library_source AS s ON s.id = h.source_id
+         WHERE h.book_id = $1 AND h.chapter = $2 AND ${SERVED_SOURCE_SCOPE}
+         ORDER BY h.verse, h.title`,
+        [bookId, chapter],
+      );
+      return {
+        ...row,
+        payload: mergeSectionHeadings(row.payload as PassagePayload, headings.rows),
+      };
     },
   );
 
@@ -183,7 +293,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
                 s.license_status, s.attribution
          FROM commentary_chapter AS c
          JOIN library_source AS s ON s.id = c.source_id
-         WHERE c.book_id = $1 AND c.chapter = $2 AND s.release_scope = 'public'
+         WHERE c.book_id = $1 AND c.chapter = $2 AND ${SERVED_SOURCE_SCOPE}
          ORDER BY s.title, c.source_id`,
         [bookId, chapter],
       );
@@ -200,7 +310,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
                 s.license_status, s.attribution
          FROM book_introduction AS i
          JOIN library_source AS s ON s.id = i.source_id
-         WHERE i.book_id = $1 AND s.release_scope = 'public'
+         WHERE i.book_id = $1 AND ${SERVED_SOURCE_SCOPE}
          ORDER BY s.title, i.source_id`,
         [bookId],
       );
@@ -220,7 +330,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
          FROM footnote AS f
          JOIN library_source AS s ON s.id = f.source_id
          WHERE f.translation_id = $1 AND f.book_id = $2 AND f.chapter = $3
-           AND s.release_scope = 'public'
+           AND ${SERVED_SOURCE_SCOPE}
          ORDER BY f.note_id NULLS LAST, f.id`,
         [request.params.translationId.toUpperCase(), request.params.bookId.toUpperCase(), chapter],
       );
@@ -247,7 +357,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
          WHERE d.kind = 'cross-reference'
            AND d.id LIKE 'cross-reference-note:%'
            AND p.book_id = $1 AND p.start_chapter = $2
-           AND s.release_scope = 'public'
+           AND ${SERVED_SOURCE_SCOPE}
          ORDER BY p.start_verse, s.title, d.id
          LIMIT 1000`,
         [request.params.bookId.toUpperCase(), chapter],
@@ -272,7 +382,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
         return reply.code(400).send({ error: "limit must be between 1 and 1000." });
       }
       const values: unknown[] = [request.params.bookId.toUpperCase(), chapter];
-      const filters = ["r.source_book_id = $1", "r.source_chapter = $2", "s.release_scope = 'public'"];
+      const filters = ["r.source_book_id = $1", "r.source_chapter = $2", SERVED_SOURCE_SCOPE];
       if (verse !== null) {
         values.push(verse);
         filters.push(`r.source_verse = $${values.length}`);
@@ -361,7 +471,7 @@ export function buildApiServer(dependencies: ApiDependencies): FastifyInstance {
          FROM sermon AS se
          JOIN sermon_passage AS p ON p.sermon_id = se.id
          JOIN library_source AS s ON s.id = se.source_id
-         WHERE p.book_id = $1 AND p.chapter = $2 AND s.release_scope = 'public'
+         WHERE p.book_id = $1 AND p.chapter = $2 AND ${SERVED_SOURCE_SCOPE}
          ORDER BY se.title, se.id`,
         [request.params.bookId.toUpperCase(), chapter],
       );
@@ -538,6 +648,43 @@ function parseReferenceCursor(value: string): ReferenceCursor | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * Inserts heading blocks before their verses. A translation that already has
+ * its own headings is left untouched to avoid duplicates.
+ */
+function mergeSectionHeadings(
+  payload: PassagePayload,
+  headings: readonly { readonly verse: number; readonly title: string }[],
+): PassagePayload {
+  const blocks = payload.blocks;
+  if (!blocks || blocks.length === 0 || headings.length === 0) return payload;
+  if (blocks.some((block) => block.type === "heading")) return payload;
+
+  const pending = [...headings].sort((left, right) => left.verse - right.verse);
+  const merged: PassageBlock[] = [];
+  for (const block of blocks) {
+    if (block.type !== "paragraph") {
+      merged.push(block);
+      continue;
+    }
+    let verses: PassageVerse[] = [];
+    const flush = () => {
+      if (verses.length > 0) merged.push({ type: "paragraph", verses });
+      verses = [];
+    };
+    for (const verse of block.verses ?? []) {
+      while (pending.length > 0 && pending[0]!.verse <= verse.number) {
+        flush();
+        merged.push({ type: "heading", text: pending.shift()!.title });
+      }
+      verses.push(verse);
+    }
+    flush();
+  }
+  for (const heading of pending) merged.push({ type: "heading", text: heading.title });
+  return { ...payload, blocks: merged };
 }
 
 function encodeReferenceCursor(row: {
